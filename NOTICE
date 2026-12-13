@@ -1,0 +1,65 @@
+ofd2pdf-ts
+Copyright 2026 ofd2pdf-ts contributors
+
+This product is licensed under the Apache License, Version 2.0 (the "License").
+The full license text is in the LICENSE file.
+
+This product includes the following third-party software. The components marked
+"bundled" are compiled into the published package; the others are ordinary npm
+dependencies that are installed together with this package.
+
+1. Mozilla pdf.js — Apache License 2.0
+   Copyright 2012 Mozilla Foundation and contributors
+   Portions of the JBIG2 and CCITT image decoders (src/vendor/pdfjs/) are
+   ported from pdf.js tag 4.10.38. The Apache License 2.0 text is included in
+   that directory as LICENSE-pdfjs.txt.
+
+2. HarfBuzz — MIT License (bundled as WebAssembly)
+   Copyright (c) 2019-2026 The harfbuzzjs project authors
+   HarfBuzz is copyright (c) Behdad Esfahbod and HarfBuzz contributors.
+   HarfBuzz is compiled to WebAssembly by the harfbuzzjs project; the binary
+   is embedded as Base64 in src/pdf/harfbuzzWasm.ts.
+
+3. pdf-lib — MIT License
+   Copyright (c) 2019 Andrew Dillon
+
+4. @pdf-lib/fontkit — MIT License
+   Copyright (c) 2014 Devon Govett
+   This package is a fork of fontkit maintained by the pdf-lib project.
+
+5. JSZip — MIT License or GPL-3.0-or-later (used here under the MIT License)
+   Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger,
+   António Afonso
+
+6. @xmldom/xmldom — MIT License
+   Copyright 2019 - present Christopher J. Brody and other contributors
+   Copyright 2012 - 2017 @jindw <jindw@xidea.org> and other contributors
+
+7. regenerator-runtime — MIT License
+   Copyright (c) 2014-present, Facebook, Inc.
+
+-------------------------------------------------------------------------------
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-------------------------------------------------------------------------------
+
+This package does not bundle any fonts. If you pass a font file through the
+fallbackFont option, make sure its license allows embedding and redistribution
+in the generated PDFs.

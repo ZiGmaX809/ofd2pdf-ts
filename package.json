@@ -1,0 +1,84 @@
+{
+	"name": "ofd2pdf-ts",
+	"version": "0.1.0",
+	"description": "OFD（GB/T 33190）解析、SVG 渲染与 PDF 转换库，TypeScript 实现，浏览器与 Node 双端可用",
+	"keywords": [
+		"ofd",
+		"ofd render",
+		"ofd to pdf",
+		"ofd2pdf",
+		"版式文档",
+		"电子发票",
+		"typescript"
+	],
+	"type": "module",
+	"license": "Apache-2.0",
+	"main": "./dist/index.cjs",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			},
+			"require": {
+				"types": "./dist/index.d.cts",
+				"default": "./dist/index.cjs"
+			}
+		},
+		"./pdf": {
+			"import": {
+				"types": "./dist/pdf.d.ts",
+				"default": "./dist/pdf.js"
+			},
+			"require": {
+				"types": "./dist/pdf.d.cts",
+				"default": "./dist/pdf.cjs"
+			}
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"NOTICE",
+		"LICENSE",
+		"README.md"
+	],
+	"sideEffects": false,
+	"engines": {
+		"node": ">=20.19.0"
+	},
+	"scripts": {
+		"build": "tsdown",
+		"check": "tsc --noEmit",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"bench": "vitest run --config bench/vitest.config.ts",
+		"lint": "biome check .",
+		"lint:fix": "biome check --write .",
+		"pack:check": "attw --pack . --profile node16 && publint --strict",
+		"release": "npm run check && npm run lint && npm run test && npm run build && npm run pack:check",
+		"demo": "node demo/render-demo.mjs",
+		"gen:wasm": "node scripts/embed-harfbuzz-wasm.mjs"
+	},
+	"dependencies": {
+		"@pdf-lib/fontkit": "^1.1.1",
+		"@xmldom/xmldom": "^0.9.12",
+		"jszip": "^3.10.1",
+		"pdf-lib": "^1.17.1",
+		"regenerator-runtime": "^0.14.1"
+	},
+	"devDependencies": {
+		"@arethetypeswrong/cli": "^0.18.5",
+		"@biomejs/biome": "^2.6.10",
+		"@types/node": "^26.6.11",
+		"happy-dom": "^21.0.4",
+		"harfbuzzjs": "^1.6.4",
+		"publint": "^0.3.25",
+		"tinybench": "^6.2.5",
+		"tsdown": "^0.23.10",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	}
+}
