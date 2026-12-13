@@ -219,12 +219,15 @@ OFD_SAMPLES_DIR=/path/to/samples npm test
 OFD_FALLBACK_FONT=/path/to/font.otf npm run bench
 ```
 
+## 致谢
+
+- [SignitDoc/liteofd](https://github.com/SignitDoc/liteofd)：本项目的功能范围与 OFD 解析思路参考了这个 Java 实现，在此致谢。
+
 ## 许可证
 
 [Apache License 2.0](LICENSE)。第三方组件与内嵌代码的版权声明见 [NOTICE](NOTICE)，其中包含：
 
 - 内置宋体：Noto Serif CJK SC 的 GB2312 子集（SIL OFL 1.1，全文见 `assets/fonts/LICENSE-NotoSerifCJK.txt`）；
-
 - Mozilla pdf.js 的 JBIG2 / CCITT 解码器（Apache-2.0，`src/vendor/pdfjs/`）；
 - HarfBuzz（MIT，经 harfbuzzjs 编译为 WebAssembly，Base64 内嵌在 `src/pdf/harfbuzzWasm.ts`）；
 - pdf-lib、fontkit、JSZip、xmldom、regenerator-runtime（MIT）。
