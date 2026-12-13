@@ -96,7 +96,7 @@ import {
 	isEmbeddableFont,
 	sniffFontFile,
 } from "../render/fonts";
-import { bmpToPng, isPdfSupportedImage, jbig2ToPng } from "../render/images";
+import { bmpToPng, gifToPng, isPdfSupportedImage, jbig2ToPng } from "../render/images";
 import {
 	type RenderOptionsBase,
 	type RenderWarningCode,
@@ -153,8 +153,26 @@ const FAUX_ITALIC_SKEW = Math.tan((12 * Math.PI) / 180);
 /** 判断「相邻两个字是不是自然衔接」时允许的位置误差，按字号的比例 */
 const ADVANCE_TOLERANCE = 0.02;
 
+/** 非内嵌替代字体：字宽超出相邻字距该比例时触发水平压缩防叠加 */
+const OVERFLOW_TOLERANCE = 1.03;
+
+/** 触发防叠加压缩时保留一点字符间隙（占可用间距的比例），避免相邻字形紧贴粘连 */
+const FIT_PADDING = 0.96;
+
+/** 防叠加压缩的最小水平缩放下限，防止异常重复坐标把字形压成一条线 */
+const MIN_FIT_SCALE = 0.35;
+
+/**
+ * 判断拉丁字母是否按「半角紧排」（如 Windows 宋体 SimSun 的 0.50 em 等宽）布局的间距阈值：
+ * 比例字体里大部分大写字母宽度在 0.67~1.05 em，间距低于 0.65 em 时必然叠加。
+ */
+const TIGHT_LATIN_RATIO = 0.65;
+
 /** 文字用的上下翻转矩阵。PDF 的字形按 y 向上定义，翻转之后在 y 向下的页面空间里才是正立的 */
 const FLIP_Y: Matrix = { a: 1, b: 0, c: 0, d: -1, e: 0, f: 0 };
+
+/** 图片用的上下翻转矩阵。PDF 的 Image XObject 以 (0, 1) 为顶部、(0, 0) 为底部，需先翻转再映射到页面空间 */
+const FLIP_IMAGE: Matrix = { a: 1, b: 0, c: 0, d: -1, e: 0, f: 1 };
 
 /**
  * 一段文字的「字体来源」——决定它最终用哪个字体文件：
@@ -227,7 +245,17 @@ function latinStandardKey(textOp: TextOp): LatinKey | undefined {
 	) {
 		return LATIN_SANS;
 	}
-	// 衬线字体、中文字体、认不出来的字体名都交给调用方用 Times（见函数说明）
+	if (
+		["times", "georgia", "garamond", "palatino", "cambria", "serif"].some((hint) =>
+			names.includes(hint),
+		) &&
+		!["notoserif", "sourcehanserif", "思源宋体", "思源宋體"].some((cjk) =>
+			names.replace(/\s+/g, "").includes(cjk),
+		)
+	) {
+		return LATIN_SERIF;
+	}
+	// 中文字体（宋体、仿宋、楷体等）或认不出来的字体名：返回 undefined，由调用方按字距决定 Times 或 Courier
 	return undefined;
 }
 
@@ -301,8 +329,7 @@ function clamp01(value: number): number {
 	return Math.min(Math.max(value, 0), 1);
 }
 
-/**
- * 文字是不是只含 PDF 标准字体（WinAnsi 编码）能表示的字符。
+/** 文字是不是只含 PDF 标准字体（WinAnsi 编码）能表示的字符。
  * 包括拉丁字母、数字、常用标点，以及几个常用符号（引号、破折号、省略号、欧元符号）。
  */
 function isLatinText(text: string): boolean {
@@ -319,6 +346,104 @@ function isLatinText(text: string): boolean {
 		}
 	}
 	return true;
+}
+
+/** 单个字符是否为基本 ASCII 可打印字符（用于中英混排时切分连续的英文/数字片段） */
+function isAsciiPrintable(text: string): boolean {
+	if (text.length !== 1) {
+		return false;
+	}
+	const code = text.charCodeAt(0);
+	return code >= 0x20 && code <= 0x7e;
+}
+
+/** 是否为在比例字体里容易超出 0.50 em 的宽拉丁字母（除 I 以外的大写字母及小写 m/w） */
+function isWideLatinLetter(text: string): boolean {
+	return /^[A-HJ-Zmw]$/.test(text);
+}
+
+/** 按 latinFont 选项取对应的 PDF 标准字体键；"auto" 或未指定时返回 undefined */
+function forcedLatinKey(latinFont: PdfConvertOptions["latinFont"]): LatinKey | undefined {
+	if (latinFont === undefined || latinFont === "auto") {
+		return undefined;
+	}
+	return latinFont === "times" ? LATIN_SERIF : latinFont === "courier" ? LATIN_MONO : LATIN_SANS;
+}
+
+/**
+ * 找出文字对象中所有连续的 ASCII 子串区间（去掉首尾空白，且至少含 1 个英文字母或数字）。
+ * 用于中英混排的替代字体场景，把「Q/BUDEQIANZHUAN不得签转」里的英文段单独拆出。
+ */
+function asciiSegmentsOf(textOp: TextOp): Array<{ start: number; end: number }> {
+	const chars = textOp.chars;
+	const segments: Array<{ start: number; end: number }> = [];
+	let index = 0;
+	while (index < chars.length) {
+		if (!isAsciiPrintable(chars[index]?.text ?? "")) {
+			index += 1;
+			continue;
+		}
+		let start = index;
+		while (index < chars.length && isAsciiPrintable(chars[index]?.text ?? "")) {
+			index += 1;
+		}
+		let end = index;
+		// 去掉子串首尾的空白，避免把中英文之间的空格并进英文段
+		while (start < end && (chars[start]?.text ?? "").trim() === "") {
+			start += 1;
+		}
+		while (end > start && (chars[end - 1]?.text ?? "").trim() === "") {
+			end -= 1;
+		}
+		if (start < end) {
+			let hasAlphaNum = false;
+			for (let i = start; i < end; i += 1) {
+				if (/[A-Za-z0-9]/.test(chars[i]?.text ?? "")) {
+					hasAlphaNum = true;
+					break;
+				}
+			}
+			if (hasAlphaNum) {
+				segments.push({ start, end });
+			}
+		}
+	}
+	return segments;
+}
+
+/**
+ * 判断 [start, end) 区间里的英文是否按「半角紧排」（如 Windows 宋体 0.50 em）定位：
+ * 含至少一个英文字母，且存在宽字母与同一行下一字符的间距小于字号的 65%。
+ */
+function hasTightLatinSpacing(textOp: TextOp, start: number, end: number): boolean {
+	const chars = textOp.chars;
+	let hasLetter = false;
+	for (let i = start; i < end; i += 1) {
+		if (/[A-Za-z]/.test(chars[i]?.text ?? "")) {
+			hasLetter = true;
+			break;
+		}
+	}
+	if (!hasLetter) {
+		return false;
+	}
+	const tolerance = textOp.fontSize * ADVANCE_TOLERANCE;
+	const tightLimit = textOp.fontSize * textOp.hScale * TIGHT_LATIN_RATIO;
+	for (let i = start; i < end - 1; i += 1) {
+		const current = chars[i];
+		const next = chars[i + 1];
+		if (!current || !next) {
+			continue;
+		}
+		if (!isWideLatinLetter(current.text)) {
+			continue;
+		}
+		const dx = next.x - current.x;
+		if (Math.abs(next.y - current.y) <= tolerance && dx > 0 && dx < tightLimit) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /** 解析 OFD 文档信息里的时间（例如 "2021-07-23" 或 "2021-07-23 10:20:30"）；解析不了时返回 undefined */
@@ -732,6 +857,8 @@ class PdfConverter {
 	readonly #texts = new Map<FontKey, Set<string>>();
 	/** 已经嵌进 PDF 的字体：字体来源 → 嵌入结果 */
 	readonly #embedded = new Map<FontKey, Promise<TextFont>>();
+	/** 已就绪的 PDF 标准字体（中英混排时给紧凑英文子串按需切换用） */
+	readonly #latinFonts = new Map<LatinKey, TextFont>();
 	/** 告警定位用：每个内嵌字体第一次出现所在的页面 */
 	readonly #fontPages = new Map<OfdFontResource, OfdPage | undefined>();
 	/** 图片：字节 → 嵌入过程（结果里的 undefined 表示这张图嵌不进去） */
@@ -932,7 +1059,7 @@ class PdfConverter {
 				}
 			}
 		}
-		// BMP：pdf-lib 只认 PNG / JPEG，转成 PNG 再嵌入（行程单、发票的二维码经常是 BMP）
+		// BMP / GIF：pdf-lib 只认 PNG / JPEG，转成 PNG 再嵌入
 		if (bytes && format === "bmp") {
 			const png = await bmpToPng(bytes);
 			if (png) {
@@ -944,6 +1071,21 @@ class PdfConverter {
 					imageOp.id,
 					"UNSUPPORTED_IMAGE",
 					"BMP 图片无法解码（数据不是支持的 BMP 形态），这张图没有画",
+				);
+				return undefined;
+			}
+		}
+		if (bytes && format === "gif") {
+			const png = await gifToPng(bytes);
+			if (png) {
+				bytes = png;
+				format = sniffFormat(png);
+			} else {
+				this.#warn(
+					page,
+					imageOp.id,
+					"UNSUPPORTED_IMAGE",
+					"GIF 图片无法解码（数据残缺或格式异常），这张图没有画",
 				);
 				return undefined;
 			}
@@ -1037,9 +1179,9 @@ class PdfConverter {
 	#fallbackKeyFor(textOp: TextOp): FontKey | undefined {
 		const latin = textOp.chars.every((char) => isLatinText(char.text));
 		// 显式指定了纯英文数字用哪款标准字体时，它的优先级最高
-		const forced = this.#options.latinFont;
-		if (latin && forced !== undefined && forced !== "auto") {
-			return forced === "times" ? LATIN_SERIF : forced === "courier" ? LATIN_MONO : LATIN_SANS;
+		const forced = forcedLatinKey(this.#options.latinFont);
+		if (latin && forced !== undefined) {
+			return forced;
 		}
 		// 调用方给了兜底字体就用它
 		if (this.#options.fallbackFont !== undefined) {
@@ -1047,10 +1189,34 @@ class PdfConverter {
 		}
 		if (latin) {
 			// 纯拉丁文字：按声明的字体选一款 PDF 标准字体；声明的是宋体这类中文字体、
-			// 或者干脆没写字体时，用 Times（中文文档里常见的西文搭配，也不必嵌入中文字体）
-			return latinStandardKey(textOp) ?? LATIN_SERIF;
+			// 或者干脆没写字体时：如果英文字母是按半角紧排（如 Windows 宋体 0.50 em）定位的，
+			// 用 Times 会让宽字母（W/M/Q/G/H/N）严重叠加，改用等宽 Courier；其余用 Times
+			const byDeclared = latinStandardKey(textOp);
+			if (byDeclared !== undefined) {
+				return byDeclared;
+			}
+			return hasTightLatinSpacing(textOp, 0, textOp.chars.length) ? LATIN_MONO : LATIN_SERIF;
 		}
 		return this.#options.builtinFont !== false ? FALLBACK : undefined;
+	}
+
+	/**
+	 * 中英混排文字在使用非内嵌兜底字体时，是否需要额外准备一款 PDF 标准字体
+	 * 给其中的 ASCII 英文子串用（见 #textRunsOps 里的混排切分逻辑）。
+	 */
+	#mixedLatinKeyNeeded(textOp: TextOp): LatinKey | undefined {
+		const segments = asciiSegmentsOf(textOp);
+		if (segments.length === 0) {
+			return undefined;
+		}
+		const forced = forcedLatinKey(this.#options.latinFont);
+		if (forced !== undefined) {
+			return forced;
+		}
+		if (segments.some((seg) => hasTightLatinSpacing(textOp, seg.start, seg.end))) {
+			return LATIN_MONO;
+		}
+		return undefined;
 	}
 
 	/** 把一段文字里的每个字登记到某个字体来源名下（裁剪字体时要把它们全部保留） */
@@ -1179,6 +1345,19 @@ class PdfConverter {
 			}
 		}
 
+		// 检查所有落到兜底字体的中英混排文字，把它们可能用到的 PDF 标准字体提前登记
+		for (const plan of plans) {
+			for (const [textOp, key] of plan.sources) {
+				if (key !== FALLBACK) {
+					continue;
+				}
+				const extraLatin = this.#mixedLatinKeyNeeded(textOp);
+				if (extraLatin !== undefined && !this.#texts.has(extraLatin)) {
+					this.#texts.set(extraLatin, new Set());
+				}
+			}
+		}
+
 		if (this.#texts.has(FALLBACK)) {
 			// 兜底字体是调用方给的：它嵌不进去属于传参问题，这里直接抛错，整份转换失败
 			const fallback = this.#embedFallbackFont(this.#textOf(FALLBACK));
@@ -1187,7 +1366,9 @@ class PdfConverter {
 		}
 		for (const key of LATIN_KEYS) {
 			if (this.#texts.has(key)) {
-				this.#embedded.set(key, this.#embedLatinFont(key));
+				const embedded = this.#embedLatinFont(key);
+				this.#embedded.set(key, embedded);
+				this.#latinFonts.set(key, await embedded);
 			}
 		}
 	}
@@ -1573,24 +1754,29 @@ class PdfConverter {
 	}
 
 	/**
-	 * 取（必要时创建）一个透明度状态（ExtGState）：ca 是填充的不透明度，CA 是描边的不透明度。
-	 * 两者都是 1（完全不变透明）时返回 undefined，表示不需要设置。
+	 * 取（必要时创建）一个透明度 / 混合模式状态（ExtGState）：
+	 * ca 是填充的不透明度，CA 是描边的不透明度，BM 是混合模式（如印章的 Multiply 正片叠底）。
+	 * 全部为默认值（完全不透明且无混合模式）时返回 undefined，表示不需要设置。
 	 */
-	#extGState(target: Target, fillOpacity: number, strokeOpacity: number): PDFName | undefined {
+	#extGState(
+		target: Target,
+		fillOpacity: number,
+		strokeOpacity: number,
+		blendMode?: "Multiply",
+	): PDFName | undefined {
 		const fill = clamp01(fillOpacity);
 		const stroke = clamp01(strokeOpacity);
-		if (fill >= 1 && stroke >= 1) {
+		if (fill >= 1 && stroke >= 1 && blendMode === undefined) {
 			return undefined;
 		}
-		const key = `${fill.toFixed(4)}/${stroke.toFixed(4)}`;
+		const key = `${fill.toFixed(4)}/${stroke.toFixed(4)}/${blendMode ?? "Normal"}`;
 		let name = target.extGStates.get(key);
 		if (!name) {
-			name = this.#register(
-				target,
-				"ExtGState",
-				"GS",
-				this.#ctx.obj({ Type: "ExtGState", ca: fill, CA: stroke }),
-			);
+			const dict: Record<string, unknown> = { Type: "ExtGState", ca: fill, CA: stroke };
+			if (blendMode !== undefined) {
+				dict.BM = pdfLib.PDFName.of(blendMode);
+			}
+			name = this.#register(target, "ExtGState", "GS", this.#ctx.obj(dict));
 			target.extGStates.set(key, name);
 		}
 		return name;
@@ -1911,13 +2097,17 @@ class PdfConverter {
 			name = this.#register(job.target, "XObject", "Im", image.ref);
 			job.target.images.set(image, name);
 		}
-		// 图片的内容是单位正方形，由 cm 把它映射到页面上
+		// 图片内容在 PDF Image XObject 中以 (0,1) 为顶部、(0,0) 为底部，与 y 向下的页面空间相反，
+		// 因此先经 FLIP_IMAGE 垂直翻转，再由 drawOp.matrix 映射到页面上。
+		// 电子印章（seal）常见无透明通道的白底 PNG / BMP / JPEG；使用 Multiply（正片叠底）
+		// 让白底自然透出底层背景与文字，符合国内主流 OFD 阅读器渲染效果
 		out.push(op("q"));
-		const gs = this.#extGState(job.target, drawOp.opacity, drawOp.opacity);
+		const blendMode = drawOp.source === "seal" ? "Multiply" : undefined;
+		const gs = this.#extGState(job.target, drawOp.opacity, drawOp.opacity, blendMode);
 		if (gs) {
 			out.push(opName("gs", gs));
 		}
-		out.push(opMatrix("cm", drawOp.matrix), opName("Do", name), op("Q"));
+		out.push(opMatrix("cm", multiply(FLIP_IMAGE, drawOp.matrix)), opName("Do", name), op("Q"));
 	}
 
 	// -----------------------------------------------------------------------
@@ -2046,21 +2236,135 @@ class PdfConverter {
 		};
 	}
 
+	/** 缓存并返回一个单字符在字体里的归一化宽度（字号 1 时的前进宽度） */
+	#charWidth(textFont: TextFont, char: string): number {
+		let width = textFont.widths.get(char);
+		if (width === undefined) {
+			width = textFont.font.widthOfTextAtSize(char, 1);
+			textFont.widths.set(char, width);
+		}
+		return width;
+	}
+
+	/**
+	 * 检查 [start, end) 区间里是否有字符在 textFont 下的实际绘制宽度超过 OFD 给的相邻字距。
+	 * 若用户传入了原版 Windows SimSun（半角严格 0.50 em），这里会返回 false，不触发额外切换。
+	 */
+	#segmentOverflows(drawOp: TextOp, textFont: TextFont, start: number, end: number): boolean {
+		const chars = drawOp.chars;
+		const tolerance = drawOp.fontSize * ADVANCE_TOLERANCE;
+		for (let i = start; i < end - 1; i += 1) {
+			const current = chars[i];
+			const next = chars[i + 1];
+			if (!current || !next || current.text.trim() === "") {
+				continue;
+			}
+			const dx = next.x - current.x;
+			if (Math.abs(next.y - current.y) <= tolerance && dx > 0) {
+				const rendered = this.#charWidth(textFont, current.text) * drawOp.fontSize * drawOp.hScale;
+				if (rendered > dx * OVERFLOW_TOLERANCE) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 为每个字符决定最终使用的字体：
+	 * 非内嵌兜底字体画中英混排文字时，若显式指定了 latinFont、或某段连续 ASCII 英文按半角紧排
+	 * 且在当前兜底字体下确实会发生字形溢出叠加，则把该英文段切换为对应的 PDF 标准字体（默认等宽 Courier）。
+	 */
+	#resolveCharFonts(drawOp: TextOp, textFont: TextFont): readonly TextFont[] {
+		const chars = drawOp.chars;
+		const fonts = new Array<TextFont>(chars.length).fill(textFont);
+		if (textFont.ownEmbedded || textFont.latinOnly) {
+			return fonts;
+		}
+		const segments = asciiSegmentsOf(drawOp);
+		if (segments.length === 0) {
+			return fonts;
+		}
+		const forcedKey = forcedLatinKey(this.#options.latinFont);
+		const forcedFont = forcedKey ? this.#latinFonts.get(forcedKey) : undefined;
+		const monoFont = this.#latinFonts.get(LATIN_MONO);
+		for (const seg of segments) {
+			let override: TextFont | undefined;
+			if (forcedFont) {
+				override = forcedFont;
+			} else if (
+				monoFont &&
+				hasTightLatinSpacing(drawOp, seg.start, seg.end) &&
+				this.#segmentOverflows(drawOp, textFont, seg.start, seg.end)
+			) {
+				override = monoFont;
+			}
+			if (override) {
+				for (let i = seg.start; i < seg.end; i += 1) {
+					fonts[i] = override;
+				}
+			}
+		}
+		return fonts;
+	}
+
+	/**
+	 * 计算第 index 个字符的防叠加水平缩放比（1 表示不需要压缩）。
+	 * 仅对非内嵌替代字体生效：当字形真实宽度超过同一行下一字符的间距时，
+	 * 把该字符按比例压进 OFD 给定的格子内（保留少量缝隙），避免字形互相覆盖。
+	 */
+	#fitScaleFor(drawOp: TextOp, charFont: TextFont, index: number): number {
+		if (charFont.ownEmbedded) {
+			return 1;
+		}
+		const current = drawOp.chars[index];
+		const next = drawOp.chars[index + 1];
+		if (!current || !next || current.text.trim() === "") {
+			return 1;
+		}
+		const tolerance = drawOp.fontSize * ADVANCE_TOLERANCE;
+		if (Math.abs(next.y - current.y) > tolerance) {
+			return 1;
+		}
+		const available = next.x - current.x;
+		if (available <= 0) {
+			return 1;
+		}
+		const rendered = this.#charWidth(charFont, current.text) * drawOp.fontSize * drawOp.hScale;
+		if (rendered <= available * OVERFLOW_TOLERANCE) {
+			return 1;
+		}
+		return Math.max(MIN_FIT_SCALE, (available * FIT_PADDING) / rendered);
+	}
+
 	/**
 	 * 文字的内容（BT 与 ET 之间的部分，不含渲染模式和颜色）。
 	 *
 	 * 每个字的位置指令里都有，但逐字输出又大又不方便复制。所以先把「自然衔接」的相邻字合并成一段：
-	 * 如果下一个字的位置正好等于「这个字的位置 + 字体里这个字的宽度」，就说明它们之间没有额外调整，
-	 * 可以作为一整串文字输出；否则从下一个字开始新的一段。
+	 * 如果下一个字使用同一字体、都不需要防叠加压缩，且位置正好等于「这个字的位置 + 字体里这个字的宽度」，
+	 * 就作为一整串文字输出；否则从下一个字开始新的一段。
 	 */
 	#textRunsOps(job: Job, drawOp: TextOp, textFont: TextFont): PDFOperator[] {
 		const ops: PDFOperator[] = [];
-		let fontName = job.target.fonts.get(textFont.font);
-		if (!fontName) {
-			fontName = this.#register(job.target, "Font", "F", textFont.font.ref);
-			job.target.fonts.set(textFont.font, fontName);
-		}
-		ops.push(operator("Tf", [fontName, pdfLib.PDFNumber.of(roundTo(drawOp.fontSize, 4))]));
+		const ensureFontName = (font: TextFont): PDFName => {
+			let name = job.target.fonts.get(font.font);
+			if (!name) {
+				name = this.#register(job.target, "Font", "F", font.font.ref);
+				job.target.fonts.set(font.font, name);
+			}
+			return name;
+		};
+		const charFonts = this.#resolveCharFonts(drawOp, textFont);
+		const fitScales = drawOp.chars.map((_, index) =>
+			this.#fitScaleFor(drawOp, charFonts[index] ?? textFont, index),
+		);
+		let activeFont: TextFont = charFonts[0] ?? textFont;
+		ops.push(
+			operator("Tf", [
+				ensureFontName(activeFont),
+				pdfLib.PDFNumber.of(roundTo(drawOp.fontSize, 4)),
+			]),
+		);
 		// 水平缩放（HScale）：PDF 的 Tz 操作符正好就是这个含义
 		if (drawOp.hScale !== 1) {
 			ops.push(op("Tz", drawOp.hScale * 100));
@@ -2080,27 +2384,38 @@ class PdfConverter {
 			if (!first) {
 				return;
 			}
+			const runFont = charFonts[start] ?? textFont;
+			const scaleX = fitScales[start] ?? 1;
 			let text = "";
 			for (let index = start; index < end; index += 1) {
 				text += chars[index]?.text ?? "";
 			}
 			// PDF 标准字体只认拉丁字符：遇到它表示不了的字符，这一段整个不写
-			if (textFont.latinOnly && !isLatinText(text)) {
+			if (runFont.latinOnly && !isLatinText(text)) {
 				start = end;
 				return;
 			}
-			const encoded = textFont.encode(text);
+			const encoded = runFont.encode(text);
 			// 这一段里全是字体中没有的空白字符：什么都没编出来，不用写
 			if (encoded.glyphCount === 0) {
 				start = end;
 				return;
+			}
+			if (runFont !== activeFont) {
+				activeFont = runFont;
+				ops.push(
+					operator("Tf", [
+						ensureFontName(activeFont),
+						pdfLib.PDFNumber.of(roundTo(drawOp.fontSize, 4)),
+					]),
+				);
 			}
 			// 这一段里有字体画不出来的字：把真正的文字附上（见 #actualTextOp）
 			if (encoded.hasMissing) {
 				ops.push(this.#actualTextOp(text));
 			}
 			ops.push(
-				opMatrix("Tm", this.#textMatrix(drawOp, first.x, first.y, fauxItalic)),
+				opMatrix("Tm", this.#textMatrix(drawOp, first.x, first.y, fauxItalic, scaleX)),
 				operator("Tj", [encoded.hex]),
 			);
 			if (encoded.hasMissing) {
@@ -2109,7 +2424,13 @@ class PdfConverter {
 			start = end;
 		};
 		for (let index = 1; index <= chars.length; index += 1) {
-			if (index === chars.length || !this.#joinsNaturally(drawOp, textFont, index - 1)) {
+			if (
+				index === chars.length ||
+				charFonts[index] !== charFonts[index - 1] ||
+				(fitScales[index - 1] ?? 1) !== 1 ||
+				(fitScales[index] ?? 1) !== 1 ||
+				!this.#joinsNaturally(drawOp, charFonts[index - 1] ?? textFont, index - 1)
+			) {
 				flush(index);
 			}
 		}
@@ -2132,11 +2453,7 @@ class PdfConverter {
 		if (isInvisibleChar(current.text) && !textFont.hasGlyph(current.text.codePointAt(0) ?? 0)) {
 			return false;
 		}
-		let width = textFont.widths.get(current.text);
-		if (width === undefined) {
-			width = textFont.font.widthOfTextAtSize(current.text, 1);
-			textFont.widths.set(current.text, width);
-		}
+		const width = this.#charWidth(textFont, current.text);
 		const tolerance = drawOp.fontSize * ADVANCE_TOLERANCE;
 		return (
 			Math.abs(next.x - current.x - width * drawOp.fontSize * drawOp.hScale) <= tolerance &&
@@ -2174,18 +2491,21 @@ class PdfConverter {
 	 *
 	 * PDF 的 Tm 与本库的矩阵数值格式完全一致（x' = a·x + c·y + e），可以直接使用。
 	 * multiply 的约定是「左边的先应用」，所以从字形坐标出发，变换的先后顺序是：
-	 *   ① 模拟斜体的错切、② 绕字的原点旋转（这两个作用在 y 向上的字形上，先于翻转）
-	 *   ③ 上下翻转（PDF 的字形按 y 向上定义，翻到 y 向下的对象空间里才是正立的）
-	 *   ④ 平移到这个字的位置（对象空间坐标）
-	 *   ⑤ 文字对象自己的矩阵（对象空间 → 页面空间）
+	 *   ① 防叠加水平缩放（scaleX ≠ 1 时）、② 模拟斜体的错切、③ 绕字的原点旋转（均先于翻转）
+	 *   ④ 上下翻转（PDF 的字形按 y 向上定义，翻到 y 向下的对象空间里才是正立的）
+	 *   ⑤ 平移到这个字的位置（对象空间坐标）
+	 *   ⑥ 文字对象自己的矩阵（对象空间 → 页面空间）
 	 */
-	#textMatrix(drawOp: TextOp, x: number, y: number, fauxItalic: boolean): Matrix {
+	#textMatrix(drawOp: TextOp, x: number, y: number, fauxItalic: boolean, scaleX = 1): Matrix {
 		let matrix = FLIP_Y;
 		if (drawOp.charDirection !== 0) {
 			matrix = multiply(rotation((drawOp.charDirection * Math.PI) / 180), matrix);
 		}
 		if (fauxItalic) {
 			matrix = multiply({ a: 1, b: 0, c: FAUX_ITALIC_SKEW, d: 1, e: 0, f: 0 }, matrix);
+		}
+		if (scaleX !== 1) {
+			matrix = multiply(scaling(scaleX, 1), matrix);
 		}
 		return multiply(multiply(matrix, translation(x, y)), drawOp.matrix);
 	}

@@ -17,12 +17,115 @@
  *
  * ## 引擎的加载方式
  *
- * 引擎的二进制以 Base64 写在 harfbuzzWasm.ts 里（原因见 scripts/embed-harfbuzz-wasm.mjs），
- * 并且只在第一次需要裁剪时才用动态 import 加载——不转 PDF、或文档没有文字的项目完全不会加载它。
+ * 引擎二进制以 gzip 压缩后存放在 assets/wasm/harfbuzz-subset.wasm.gz（唯一一份，约 270 KB，
+ * 由 scripts/embed-harfbuzz-wasm.mjs 生成），只在第一次需要裁剪时按需读取并解压——
+ * 不转 PDF、或文档没有文字的项目完全不会加载它。
  * 实例在整个进程里只创建一次，之后反复使用。
  */
 
-import { base64ToBytes } from "../render/base64";
+/** 判断一段字节是否是 gzip 压缩数据（前两字节魔数 1F 8B） */
+function isGzipBytes(bytes: Uint8Array): boolean {
+	return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+/** 用 Web 标准 DecompressionStream 解压 gzip（现代浏览器与 Node 18+ 原生支持） */
+async function gunzipWithStream(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+	const stream = new DecompressionStream("gzip");
+	const writer = stream.writable.getWriter();
+	const reader = stream.readable.getReader();
+	const writeTask = (async () => {
+		await writer.write(new Uint8Array(bytes));
+		await writer.close();
+	})();
+	const readTask = (async () => {
+		const chunks: Uint8Array[] = [];
+		let totalLength = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			chunks.push(value);
+			totalLength += value.byteLength;
+		}
+		const output = new Uint8Array(totalLength);
+		let offset = 0;
+		for (const chunk of chunks) {
+			output.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return output;
+	})();
+	const [, output] = await Promise.all([writeTask, readTask]);
+	return output;
+}
+
+/** 解压 gzip 字节；若已解压（如服务器带 Content-Encoding: gzip 透明解压）则原样返回 */
+async function ensureRawWasm(
+	bytes: Uint8Array,
+	preferNodeZlib: boolean,
+): Promise<Uint8Array<ArrayBuffer>> {
+	if (!isGzipBytes(bytes)) {
+		return new Uint8Array(bytes);
+	}
+	if (preferNodeZlib) {
+		const { gunzipSync } = await import("node:zlib");
+		return new Uint8Array(gunzipSync(bytes));
+	}
+	if (typeof DecompressionStream === "function") {
+		return gunzipWithStream(bytes);
+	}
+	const { gunzipSync } = await import("node:zlib");
+	return new Uint8Array(gunzipSync(bytes));
+}
+
+/** 读取并解压 HarfBuzz 裁剪引擎的 wasm 二进制 */
+async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
+	// CommonJS 产物：没有 import.meta.url，用 __dirname 定位（dist/pdf.cjs → ../assets/wasm/…）
+	if (typeof __dirname === "string") {
+		const { readFile } = await import("node:fs/promises");
+		const { join } = await import("node:path");
+		for (const relative of [
+			"../assets/wasm/harfbuzz-subset.wasm.gz",
+			"../../assets/wasm/harfbuzz-subset.wasm.gz",
+		]) {
+			try {
+				const raw = new Uint8Array(await readFile(join(__dirname, relative)));
+				return await ensureRawWasm(raw, true);
+			} catch {
+				// 这个布局下没有，试下一个
+			}
+		}
+		throw new Error("读取 HarfBuzz 裁剪引擎失败：找不到 assets/wasm/harfbuzz-subset.wasm.gz");
+	}
+	// 字面量写成发布包的相对路径（dist/pdf.js → ../assets/wasm/…），
+	// 让浏览器打包器（Vite、webpack）能够静态分析并自动把该资源复制进构建产物
+	const distUrl = new URL("../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url);
+	if (distUrl.protocol === "file:") {
+		const { readFile } = await import("node:fs/promises");
+		// 开发 / 测试直接跑 src/pdf/fontSubset.ts 时，资源在上两级目录；
+		// 动态拼接路径字符串，避免打包器把它当成静态资源去解析
+		const devUrl = new URL(
+			["..", "..", "assets", "wasm", "harfbuzz-subset.wasm.gz"].join("/"),
+			import.meta.url,
+		);
+		for (const url of [distUrl, devUrl]) {
+			try {
+				const raw = new Uint8Array(await readFile(url));
+				return await ensureRawWasm(raw, true);
+			} catch {
+				// 这个布局下没有，试下一个
+			}
+		}
+		throw new Error("读取 HarfBuzz 裁剪引擎失败：找不到 assets/wasm/harfbuzz-subset.wasm.gz");
+	}
+	const response = await fetch(distUrl);
+	if (!response.ok) {
+		throw new Error(`读取 HarfBuzz 裁剪引擎失败：HTTP ${response.status}（${distUrl.href}）`);
+	}
+	const raw = new Uint8Array(await response.arrayBuffer());
+	return ensureRawWasm(raw, false);
+}
 
 /**
  * 本模块用到的 wasm 导出函数。
@@ -89,9 +192,8 @@ let engine: Promise<HarfBuzzSubsetEngine> | undefined;
 
 /** 加载并初始化 wasm 引擎 */
 async function createEngine(): Promise<HarfBuzzSubsetEngine> {
-	// 动态 import：让打包工具把那段 890 KB 的 Base64 拆成单独的文件，用到时才加载
-	const { HARFBUZZ_SUBSET_WASM_BASE64: base64 } = await import("./harfbuzzWasm.js");
-	const instantiated = (await WebAssembly.instantiate(base64ToBytes(base64))) as
+	const wasmBytes = await loadWasmBytes();
+	const instantiated = (await WebAssembly.instantiate(wasmBytes)) as
 		| WebAssembly.Instance
 		| { instance: WebAssembly.Instance };
 	// 直接传字节时，运行环境返回的有时就是实例本身、有时外面还包了一层，两种都认

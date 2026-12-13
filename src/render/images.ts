@@ -17,6 +17,7 @@ import type { SniffedFormat } from "../core/sniff";
 import { decodeJbig2 } from "../jbig2/decode";
 import { bytesToBase64 } from "./base64";
 import { decodeBmp } from "./bmp";
+import { decodeGif } from "./gif";
 import { encodePng } from "./png";
 
 /** 各图片格式对应的 MIME 类型 */
@@ -71,6 +72,23 @@ export async function bmpToPng(bytes: Uint8Array): Promise<Uint8Array | undefine
 		height: bmp.height,
 		colorType: bmp.colorType,
 		samples: bmp.samples,
+	});
+}
+
+/**
+ * 把 GIF 字节转成 PNG（取首帧，支持透明色与交错扫描）。
+ * pdf-lib 不能直接嵌 GIF，所以 PDF 后端在嵌入前把它转成 PNG。解码失败时返回 undefined。
+ */
+export async function gifToPng(bytes: Uint8Array): Promise<Uint8Array | undefined> {
+	const gif = decodeGif(bytes);
+	if (!gif) {
+		return undefined;
+	}
+	return encodePng({
+		width: gif.width,
+		height: gif.height,
+		colorType: gif.colorType,
+		samples: gif.samples,
 	});
 }
 

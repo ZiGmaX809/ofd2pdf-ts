@@ -522,9 +522,12 @@ class SvgPageRenderer {
 			return;
 		}
 		// 图片内容是单位正方形。preserveAspectRatio="none" 让图片铺满这个正方形（不留边），
-		// 再由 matrix 把它映射到页面上，这样宽高比完全由文件决定
+		// 再由 matrix 把它映射到页面上，这样宽高比完全由文件决定。
+		// 电子印章（seal）经常是不带透明通道的白底 PNG / BMP / JPEG；按国内 OFD 阅读器惯例
+		// 用正片叠底（multiply）叠加，白底自动透明、红章透出底层文字
+		const blend = op.source === "seal" ? ' style="mix-blend-mode:multiply"' : "";
 		out.push(
-			`<image width="1" height="1" preserveAspectRatio="none"${withSpace(opacityAttr(op))} ` +
+			`<image width="1" height="1" preserveAspectRatio="none"${withSpace(opacityAttr(op))}${blend} ` +
 				`transform="matrix(${matrixString(op.matrix)})" xlink:href="${uri}"/>`,
 		);
 	}

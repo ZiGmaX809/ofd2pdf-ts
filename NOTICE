@@ -17,8 +17,8 @@ dependencies that are installed together with this package.
 2. HarfBuzz — MIT License (bundled as WebAssembly)
    Copyright (c) 2019-2026 The harfbuzzjs project authors
    HarfBuzz is copyright (c) Behdad Esfahbod and HarfBuzz contributors.
-   HarfBuzz is compiled to WebAssembly by the harfbuzzjs project; the binary
-   is embedded as Base64 in src/pdf/harfbuzzWasm.ts.
+   HarfBuzz is compiled to WebAssembly by the harfbuzzjs project; the gzip-compressed
+   binary is shipped in assets/wasm/harfbuzz-subset.wasm.gz.
 
 3. pdf-lib — MIT License
    Copyright (c) 2019 Andrew Dillon
@@ -38,13 +38,11 @@ dependencies that are installed together with this package.
 7. regenerator-runtime — MIT License
    Copyright (c) 2014-present, Facebook, Inc.
 
-8. Noto Serif CJK SC — SIL Open Font License 1.1 (bundled subset)
+8. Noto Serif CJK SC — SIL Open Font License 1.1 (optional local subset, not bundled in default npm package)
    Copyright © 2017-2024 Adobe (http://www.adobe.com/).
-   The file assets/fonts/NotoSerifSC-Builtin.otf is a GB2312 subset of
-   Noto Serif CJK SC Regular (https://github.com/notofonts/noto-cjk),
-   created with fontTools pyftsubset. It is shipped as
-   assets/fonts/NotoSerifSC-Builtin.otf and used as the default font when an
-   OFD file has no embedded fonts. The full OFL 1.1 text is included in
+   The file assets/fonts/NotoSerifSC-Builtin.otf in the source repository is a
+   GB2312 subset of Noto Serif CJK SC Regular (https://github.com/notofonts/noto-cjk),
+   created with fontTools pyftsubset. The full OFL 1.1 text is included in
    assets/fonts/LICENSE-NotoSerifCJK.txt.
 
 -------------------------------------------------------------------------------

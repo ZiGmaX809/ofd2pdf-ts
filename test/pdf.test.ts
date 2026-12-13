@@ -8,6 +8,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import fontkit from "@pdf-lib/fontkit";
 import {
 	decodePDFRawStream,
@@ -22,11 +23,12 @@ import {
 	PDFRawStream,
 	type PDFRef,
 } from "pdf-lib";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OfdErrorCode } from "../src/core/errors";
 import { fontTableTags } from "../src/core/fontRepair";
 import { parseOfd } from "../src/parse/parser";
 import { convertOfdToPdf, convertToPdf, type PdfConvertOptions } from "../src/pdf/pdf";
+import { registerBuiltinFont, resetBuiltinFont } from "../src/render/builtinFont";
 import type { RenderWarning } from "../src/render/warnings";
 import { buildCff, buildOtf, buildTtc, buildTtf, cidsOf } from "./helpers/fontBuilder";
 import {
@@ -259,21 +261,53 @@ describe("PDF：文字、图片、渐变", () => {
 		expect(content).toContain("1 0 0 -1 8 4 Tm\n");
 	});
 
-	it("中文文字：没给兜底字体时用内置宋体写入（默认行为）", async () => {
+	afterEach(() => {
+		resetBuiltinFont();
+	});
+
+	it("中文文字：没给兜底字体时自动使用默认兜底字体写入（Node 探测系统字体）", async () => {
 		const files = filesOf(
 			'<ofd:TextObject ID="t1" Boundary="0 0 50 10" Size="4"><ofd:TextCode X="0" Y="4">你好</ofd:TextCode></ofd:TextObject>',
 		);
 		const { pdf, warnings } = await convert(files);
-		// 内置宋体覆盖了这两个字，不需要回退，也没有缺字告警
+		// 默认兜底字体覆盖了这两个字，不需要回退，也没有缺字告警
 		expect(warnings).toEqual([]);
 		const type0 = resourceOf(pdf.getPage(0), "Font", "F1");
-		expect(type0 instanceof PDFDict ? String(type0.get(PDFName.of("BaseFont"))) : "").toMatch(
-			/NotoSerifCJK/,
-		);
-		// 内容流里写了两个字（字形编号非 0），说明文字真的用内置字体画了
+		expect(type0).toBeInstanceOf(PDFDict);
+		const baseFont = type0 instanceof PDFDict ? String(type0.get(PDFName.of("BaseFont"))) : "";
+		expect(baseFont).toMatch(/^\/.+/);
+		// 内容流里写了两个字（字形编号非 0），说明文字真的用兜底字体画了
 		const written = contentOf(pdf.getPage(0)).match(/<([0-9A-F]{4,})>\s*Tj/i)?.[1] ?? "";
 		expect(written).toHaveLength(8);
 		expect(written).not.toBe("00000000");
+	});
+
+	it("中文文字：通过 registerBuiltinFont 注册本地字体路径与按需加载器并缓存", async () => {
+		const localFontPath = fileURLToPath(
+			new URL("../assets/fonts/NotoSerifSC-Builtin.otf", import.meta.url),
+		);
+		const files = filesOf(
+			'<ofd:TextObject ID="t1" Boundary="0 0 50 10" Size="4"><ofd:TextCode X="0" Y="4">你好</ofd:TextCode></ofd:TextObject>',
+		);
+
+		// 1. 直接注册本地字体文件路径（对应本地打包字体场景）
+		registerBuiltinFont(localFontPath);
+		const byPath = await convert(files);
+		expect(byPath.warnings).toEqual([]);
+		const type0 = resourceOf(byPath.pdf.getPage(0), "Font", "F1");
+		expect(type0 instanceof PDFDict ? String(type0.get(PDFName.of("BaseFont"))) : "").toMatch(
+			/NotoSerifCJK/,
+		);
+
+		// 2. 注册按需异步加载器：连续转换两份文档只触发一次加载
+		const loader = vi.fn(async () => ({
+			family: "本地轻量字体",
+			data: new Uint8Array(readFileSync(localFontPath)),
+		}));
+		registerBuiltinFont(loader);
+		await convert(files);
+		await convert(files);
+		expect(loader).toHaveBeenCalledTimes(1);
 	});
 
 	it("中文文字：builtinFont: false 且没给兜底字体时报错，而不是生成缺字的 PDF", async () => {
@@ -306,18 +340,36 @@ describe("PDF：文字、图片、渐变", () => {
 		});
 	});
 
-	it("图片：嵌入 PNG，用 cm 把单位正方形映射到页面上", async () => {
+	it("图片：嵌入 PNG，用 cm 先垂直翻转再把单位正方形映射到页面上", async () => {
 		const { pdf, warnings } = await convert(
 			filesOf(
 				'<ofd:ImageObject ID="i1" Boundary="20 30 40 20" CTM="40 0 0 20 0 0" ResourceID="7" Alpha="128"/>',
 			),
 		);
 		const content = contentOf(pdf.getPage(0));
-		expect(content).toMatch(/q\n\/GS\d+ gs\n40 0 0 20 20 30 cm\n\/Im\d+ Do\nQ/);
+		// PDF Image XObject 顶部在 y=1、底部在 y=0，经 FLIP_IMAGE 翻转后映射到 [20..60] × [30..50]
+		expect(content).toMatch(/q\n\/GS\d+ gs\n40 0 0 -20 20 50 cm\n\/Im\d+ Do\nQ/);
 		// 图片资源登记在页面的 XObject 里
 		const xObjects = pdf.getPage(0).node.Resources()?.lookupMaybe(PDFName.of("XObject"), PDFDict);
 		expect(xObjects?.keys().length).toBe(1);
 		expect(warnings).toEqual([]);
+	});
+
+	it("图片：GIF 自动解码转 PNG 后嵌入 PDF（不跳过也不告警）", async () => {
+		const gif1px = new Uint8Array([
+			0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 255, 200, 200,
+			0, 0, 0, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01,
+			0x00, 0x3b,
+		]);
+		const files = filesOf(
+			'<ofd:ImageObject ID="i1" Boundary="0 0 40 20" CTM="40 0 0 20 0 0" ResourceID="7"/>',
+		);
+		files["Doc_0/Res/image.png"] = gif1px;
+		const { pdf, warnings } = await convert(files);
+		expect(warnings).toEqual([]);
+		expect(contentOf(pdf.getPage(0))).toContain("/Im1 Do");
+		const xObjects = pdf.getPage(0).node.Resources()?.lookupMaybe(PDFName.of("XObject"), PDFDict);
+		expect(xObjects?.keys().length).toBe(1);
 	});
 
 	it("读不到的图片：不画并告警", async () => {
@@ -709,6 +761,36 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
 			"/Courier",
 		);
+	});
+
+	it("机票场景：宋体声明下的紧排纯英文（0.5 em 字距）自动切等宽 Courier 并水平防叠加压缩", async () => {
+		// Size=10、DeltaX=5（0.50 em，典型 Windows SimSun 机票排版）
+		const { pdf } = await convert(filesWithFont(plainText("VPR7WNNP", "5"), undefined, "宋体"));
+		const font = resourceOf(pdf.getPage(0), "Font", "F1");
+		expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
+			"/Courier",
+		);
+		// Courier 宽 0.60 em > 0.50 em 格子，Tm 的水平缩放系数 a 应被压到 < 1（约 0.80），避免重叠
+		const content = contentOf(pdf.getPage(0));
+		expect(content).toMatch(/0\.8 0 0 -1 /);
+	});
+
+	it("机票场景：宋体声明下的中英混排紧排文本，英文段切 Courier + 防叠加、中文段保留兜底字体", async () => {
+		// 模拟「HGH杭州」：前三个大写字母按 0.50 em (DeltaX=5) 紧排，后两个汉字按 1.0 em (DeltaX=10)
+		const mixed =
+			'<ofd:TextObject ID="t1" Boundary="0 0 80 12" Font="5" Size="10">' +
+			'<ofd:TextCode X="0" Y="8" DeltaX="5 5 5 10">HGH杭州</ofd:TextCode></ofd:TextObject>';
+		const { pdf } = await convert(filesWithFont(mixed, undefined, "宋体"));
+		const fontsDict = pdf.getPage(0).node.Resources()?.lookupMaybe(PDFName.of("Font"), PDFDict);
+		const baseFonts = (fontsDict?.entries() ?? []).map(([, ref]) => {
+			const dict = pdf.context.lookupMaybe(ref, PDFDict);
+			return dict ? String(dict.get(PDFName.of("BaseFont"))) : "";
+		});
+		// 页面同时用到了 Courier（画 HGH）和兜底中文字体（画 杭州）
+		expect(baseFonts).toContain("/Courier");
+		expect(baseFonts.length).toBeGreaterThanOrEqual(2);
+		// H/G 宽 0.60 em > 0.50 em 格子，应触发水平缩放防叠加
+		expect(contentOf(pdf.getPage(0))).toMatch(/0\.8 0 0 -1 /);
 	});
 
 	it("兜底字体是字体集合（.ttc）：按 family 挑一个字面嵌进 PDF", async () => {

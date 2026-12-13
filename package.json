@@ -1,6 +1,6 @@
 {
 	"name": "ofd2pdf-ts",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "OFD（GB/T 33190）解析、SVG 渲染与 PDF 转换库，TypeScript 实现，浏览器与 Node 双端可用",
 	"keywords": [
 		"ofd",
@@ -49,7 +49,7 @@
 	},
 	"files": [
 		"dist",
-		"assets",
+		"assets/wasm",
 		"NOTICE",
 		"LICENSE",
 		"README.md"

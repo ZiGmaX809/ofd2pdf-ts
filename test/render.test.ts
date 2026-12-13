@@ -10,6 +10,7 @@ import type { OfdFontResource } from "../src/model/types";
 import { bytesToBase64 } from "../src/render/base64";
 import { decodeBmp } from "../src/render/bmp";
 import { fontFamilyStack, normalizeFontName, sniffFontFile } from "../src/render/fonts";
+import { decodeGif } from "../src/render/gif";
 import { encodePng } from "../src/render/png";
 
 /** 拼一个最小的 BMP 文件（BITMAPINFOHEADER 头部 + 调色板 + 像素） */
@@ -315,6 +316,114 @@ describe("PNG 编码", () => {
 		}
 		// 一行：filter 字节 0 + 两个像素的 RGB
 		expect([...(inflated ?? [])]).toEqual([0, 255, 0, 0, 0, 255, 0]);
+	});
+});
+
+describe("GIF 解码", () => {
+	// 最小 2×1 GIF89a：调色板 [红(255,0,0), 蓝(0,0,255)]，像素 [0, 1]，LZW minCodeSize=2
+	// LZW 码流（LSB-first, 3-bit）：Clear(4)=100, 0=000, 1=001, EOI(5)=101 → 0b001_000_100 = 0x44, 0b0000101_0 = 0x05? 精确拼接：
+	// bits: 4(100) + 0(000) + 1(001) + 5(101) = 100 | 000<<3 | 001<<6 | 101<<9 = 4 + 64 + 2560 = 2628 = 0x0a44 → [0x44, 0x0a]
+	const GIF_2X1_RGB = new Uint8Array([
+		0x47,
+		0x49,
+		0x46,
+		0x38,
+		0x39,
+		0x61, // GIF89a
+		0x02,
+		0x00,
+		0x01,
+		0x00, // 2x1
+		0x80,
+		0x00,
+		0x00, // GCT 2 colors
+		255,
+		0,
+		0,
+		0,
+		0,
+		255, // palette: red, blue
+		0x2c,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0x02,
+		0x00,
+		0x01,
+		0x00,
+		0x00, // image descriptor
+		0x02, // LZW minCodeSize = 2
+		0x02,
+		0x44,
+		0x0a, // sub-block
+		0x00, // end of image data
+		0x3b, // trailer
+	]);
+
+	// 带图形控制扩展（透明索引 1）的 2×1 GIF89a
+	const GIF_2X1_TRANSPARENT = new Uint8Array([
+		0x47,
+		0x49,
+		0x46,
+		0x38,
+		0x39,
+		0x61,
+		0x02,
+		0x00,
+		0x01,
+		0x00,
+		0x80,
+		0x00,
+		0x00,
+		255,
+		0,
+		0,
+		0,
+		0,
+		255,
+		0x21,
+		0xf9,
+		0x04,
+		0x01,
+		0x00,
+		0x00,
+		0x01,
+		0x00, // GCE: transparent flag=1, index=1
+		0x2c,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0x02,
+		0x00,
+		0x01,
+		0x00,
+		0x00,
+		0x02,
+		0x02,
+		0x44,
+		0x0a,
+		0x00,
+		0x3b,
+	]);
+
+	it("普通 GIF89a 解码为 RGB 像素", () => {
+		const decoded = decodeGif(GIF_2X1_RGB);
+		expect(decoded?.width).toBe(2);
+		expect(decoded?.height).toBe(1);
+		expect(decoded?.colorType).toBe("rgb");
+		expect([...(decoded?.samples ?? [])]).toEqual([255, 0, 0, 0, 0, 255]);
+	});
+
+	it("带透明色索引的 GIF89a 解码为 RGBA，透明像素 alpha 为 0", () => {
+		const decoded = decodeGif(GIF_2X1_TRANSPARENT);
+		expect(decoded?.colorType).toBe("rgba");
+		expect([...(decoded?.samples ?? [])]).toEqual([255, 0, 0, 255, 0, 0, 0, 0]);
+	});
+
+	it("非法 GIF 数据返回 undefined", () => {
+		expect(decodeGif(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBeUndefined();
 	});
 });
 

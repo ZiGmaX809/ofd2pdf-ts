@@ -10,9 +10,7 @@
 			"!**/node_modules",
 			"!**/demo-out",
 			"!**/test/fixtures/local",
-			"!src/vendor/pdfjs",
-			"!src/pdf/harfbuzzWasm.ts",
-			"!src/render/builtinFontData.ts"
+			"!src/vendor/pdfjs"
 		]
 	},
 	"formatter": {

@@ -6,13 +6,13 @@ OFD 是中国版式文档标准，电子发票、电子证照、公文归档里�
 
 - **解析**：页面、图元（路径 / 图片 / 文字 / 复合对象）、图层、模板页、注释、印章、附件、标引、大纲、文档信息；
 - **SVG 渲染**：每页一个自包含的 SVG（可内嵌字体），直接放进网页；
-- **PDF 转换**：内置开源宋体、内嵌字体、按文档实际用到的字裁剪、生成完整的文字层（复制、搜索、提取都正常）；
+- **PDF 转换**：Node 端自动探测系统宋体/中文字体、支持 `registerBuiltinFont` 注册本地/远程兜底字体、按文档实际用到的字裁剪、生成完整的文字层（复制、搜索、提取都正常）；
 - **文字提取**：纯文本，或带坐标的逐段文字。
 
 ## 特性
 
 - 浏览器与 Node.js 都能用，不需要 DOM，不需要 canvas；
-- 开箱即用：绝大多数电子发票不内嵌字体，本库内置一款开源宋体（OFL 许可）作为默认字体，装上就能转 PDF；
+- 轻量开箱即用：Node.js 端自动探测系统已安装的中文字体（支持 `.ttc` 字体集合），浏览器端可通过 `registerBuiltinFont` 或 `fallbackFont` 按需指定字体；同时保留将本地字体随包打包的能力；
 - PDF 的字体处理是完整的：优先用文件内嵌字体，缺字或字体损坏时自动回退到兜底字体，并给出告警；
 - 字体用 HarfBuzz（WebAssembly）裁剪，中文文档转出的 PDF 通常只有几十 KB 到几百 KB；
 - 文字层由本库自己生成：只记录文档里实际写到的字符，复制出来的文字与原文一致；
@@ -44,7 +44,7 @@ writeFileSync("page-1.svg", svg);
 // 3. 提取文字
 console.log(await pageText(doc, doc.pages[0]));
 
-// 4. 转 PDF。没传 fallbackFont 时用库里内置的宋体（GB2312 子集），常见发票、公文都够用
+// 4. 转 PDF。Node 端没传 fallbackFont 时会自动探测系统宋体/中文字体
 const pdf = await convertToPdf(doc, {
 	onWarning: (warning) => console.warn(warning.code, warning.message),
 });
@@ -65,7 +65,7 @@ doc.dispose();
 import { convertOfdToPdf } from "ofd2pdf-ts/pdf";
 
 const pdf = await convertOfdToPdf(new Uint8Array(readFileSync("发票.ofd")), {
-	pdf: {}, // 默认使用内置宋体；也可以在这里传 fallbackFont 指定自己的字体
+	pdf: {}, // Node 端自动探测系统字体；也可以传 fallbackFont 或提前调用 registerBuiltinFont
 });
 ```
 
@@ -73,7 +73,10 @@ const pdf = await convertOfdToPdf(new Uint8Array(readFileSync("发票.ofd")), {
 
 ```ts
 import { parseOfd, renderPageSvg } from "ofd2pdf-ts";
-import { convertToPdf } from "ofd2pdf-ts/pdf";
+import { convertToPdf, registerBuiltinFont } from "ofd2pdf-ts/pdf";
+
+// 浏览器端只需在启动时注册一次兜底字体 URL（按需拉取并缓存），也可以每次传 fallbackFont
+registerBuiltinFont("/fonts/NotoSerifSC-Builtin.otf");
 
 const bytes = new Uint8Array(await (await fetch("/files/发票.ofd")).arrayBuffer());
 const doc = await parseOfd(bytes);
@@ -81,11 +84,8 @@ const doc = await parseOfd(bytes);
 // 直接塞进页面：SVG 是自包含的，不依赖系统字体
 container.innerHTML = await renderPageSvg(doc, doc.pages[0]);
 
-// 转 PDF：默认用内置宋体；想指定字体时，用 fetch 把字体文件读进来
-// const fontBytes = new Uint8Array(await (await fetch("/fonts/SourceHanSerifSC-Regular.otf")).arrayBuffer());
-const pdf = await convertToPdf(doc, {
-	// fallbackFont: { family: "思源宋体", data: fontBytes },
-});
+// 转 PDF：自动复用已注册的兜底字体
+const pdf = await convertToPdf(doc);
 
 // 下载
 const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
@@ -95,8 +95,11 @@ const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
 
 PDF 必须把字体程序嵌进文件，不能像 SVG 那样交给系统字体。而 OFD 文件经常只写字体名（宋体、楷体、黑体……）却不带字体文件——电子发票、行程单几乎都是这样。所以：
 
-1. **默认使用内置宋体**。包里带了一款开源宋体（Noto Serif CJK SC，同思源宋体设计，SIL OFL 1.1 许可）的 GB2312 子集，约 2 MB。不传 `fallbackFont` 时，缺字体的文字用它来写，装上就能导出 PDF。只有真正用到它时才会加载，不影响只用 SVG 的场景。
-2. **缺字会告警**。内置宋体覆盖 6763 个 GB2312 汉字与常用符号；遇到生僻字、异体字、少数民族文字时，`FONT_FALLBACK` 告警会列出缺的字，PDF 里对应位置显示为缺字符。需要更全的字形时，传一个覆盖更全的字体即可。
+1. **默认兜底字体解析顺序**：为保持发布包轻量（未默认打包 2 MB 字体文件），未传 `fallbackFont` 时按以下顺序解析默认兜底字体：
+   - ① 通过 `registerBuiltinFont(source)` 注册的字体（支持内存字节、URL、本地路径或按需异步加载函数，全局缓存）；
+   - ② 随包打包的本地字体（仓库保留了 `assets/fonts/NotoSerifSC-Builtin.otf` 及完整打包接口：只需在 `package.json` 的 `files` 中加回 `"assets/fonts"` 或替换为更轻量的字体后重新 `npm run build` 即可启用）；
+   - ③ Node.js 端自动探测系统已安装的中文字体（macOS 的 `Songti.ttc`、Windows 的 `simsun.ttc`、Linux 的 Noto CJK / 文泉驿等，亦可用环境变量 `OFD_BUILTIN_FONT` 指定）。
+2. **缺字会告警**：遇到兜底字体未覆盖的生僻字或异体字时，`FONT_FALLBACK` 告警会列出缺的字，PDF 里对应位置显示为缺字符。需要更全的字形时，传一个覆盖更全的字体即可。
 3. **用 `fallbackFont` 指定自己的字体**（思源宋体、思源黑体、系统宋体等）。体积大没关系：本库只把文档实际用到的字裁剪进 PDF，最终通常只有几十 KB 到几百 KB。
 4. **支持字体集合（`.ttc`）**。macOS 的宋体是 `Songti.ttc`，Windows 的宋体是 `simsun.ttc`，都可以直接传。库会按 `family` 挑字体面（匹配简体/繁体/英文写法，优先常规体），取不出来时选常规体；单个字体面会被重新拼成独立字体再嵌入。
 5. **文件内嵌的字体优先**。只有它缺个别字、或者字体文件损坏时，才把那段文字改走兜底字体，并在告警里说明。
@@ -130,10 +133,12 @@ FONT_FALLBACK 字体「楷体」的内嵌字体文件是无法识别的格式，
 
 PDF 入口 `ofd2pdf-ts/pdf`：
 
-| 函数                              | 说明                  |
-| --------------------------------- | --------------------- |
-| `convertToPdf(doc, options?)`     | 把文档转换成 PDF 字节 |
-| `convertOfdToPdf(data, options?)` | 解析 + 转换一步完成   |
+| 函数                              | 说明                                                               |
+| --------------------------------- | ------------------------------------------------------------------ |
+| `convertToPdf(doc, options?)`     | 把文档转换成 PDF 字节                                              |
+| `convertOfdToPdf(data, options?)` | 解析 + 转换一步完成                                                |
+| `registerBuiltinFont(source)`     | 注册全局默认兜底字体（字节 / 路径 / URL / 异步加载函数），自动缓存 |
+| `resetBuiltinFont()`              | 清除已注册的兜底字体与缓存，恢复默认探测策略                       |
 
 `OfdDocument` 上的常用成员：
 
@@ -199,7 +204,7 @@ node demo/render-demo.mjs 某文件.ofd --font="/path/to/SourceHanSansSC-Regular
 - **图片**：PNG、JPEG 直接嵌入；BMP 自动转成 PNG；JBIG2 内置解码器（来自 pdf.js 的移植）；GIF / WebP / TIFF 不支持，会告警并跳过（SVG 输出里 GIF / WebP 交给浏览器显示）。
 - **PDF 文字层**：正常文字可以复制、搜索、提取；字体画不出来的字会以替换字符占位，并通过 PDF 的 `ActualText` 保留原字符，复制出来仍是正确的文字。
 - **加密的 ZIP 条目**：没有密码无法读取，会抛出 `OfdError`。
-- **浏览器打包**：内置字体通过 `new URL("...", import.meta.url)` 引入，Vite / webpack 会自动把它复制进产物；如果打包配置不处理包内资源，加载内置字体会报错，这时显式传 `fallbackFont` 即可绕开。
+- **浏览器打包**：HarfBuzz 裁剪引擎以单份 gzip 资源存放在 `assets/wasm/harfbuzz-subset.wasm.gz`，通过 `new URL("...", import.meta.url)` 按需加载，Vite / webpack 会自动复制进产物；如果打包配置不处理包内静态资源，裁剪会优雅降级为嵌入完整字体。
 
 ## 开发
 
@@ -227,7 +232,7 @@ OFD_FALLBACK_FONT=/path/to/font.otf npm run bench
 
 [Apache License 2.0](LICENSE)。第三方组件与内嵌代码的版权声明见 [NOTICE](NOTICE)，其中包含：
 
-- 内置宋体：Noto Serif CJK SC 的 GB2312 子集（SIL OFL 1.1，全文见 `assets/fonts/LICENSE-NotoSerifCJK.txt`）；
+- 仓库内可选内置宋体：Noto Serif CJK SC 的 GB2312 子集（SIL OFL 1.1，全文见 `assets/fonts/LICENSE-NotoSerifCJK.txt`，默认不随 npm 包分发）；
 - Mozilla pdf.js 的 JBIG2 / CCITT 解码器（Apache-2.0，`src/vendor/pdfjs/`）；
-- HarfBuzz（MIT，经 harfbuzzjs 编译为 WebAssembly，Base64 内嵌在 `src/pdf/harfbuzzWasm.ts`）；
+- HarfBuzz（MIT，经 harfbuzzjs 编译为 WebAssembly 并 gzip 压缩存放在 `assets/wasm/harfbuzz-subset.wasm.gz`）；
 - pdf-lib、fontkit、JSZip、xmldom、regenerator-runtime（MIT）。

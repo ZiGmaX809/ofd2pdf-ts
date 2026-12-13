@@ -13,3 +13,9 @@ export {
 	convertToPdf,
 	type PdfConvertOptions,
 } from "./pdf/pdf";
+export {
+	type BuiltinFontData,
+	type BuiltinFontSource,
+	registerBuiltinFont,
+	resetBuiltinFont,
+} from "./render/builtinFont";

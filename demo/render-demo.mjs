@@ -60,7 +60,7 @@ if (fontPath) {
 	fallbackFont = { family: fontPath, data: new Uint8Array(readFileSync(fontPath)) };
 	console.log(`使用指定的字体：${fontPath}`);
 } else {
-	console.log("没有指定 --font，PDF 将使用内置宋体（Noto Serif CJK SC 的 GB2312 子集，OFL 许可）");
+	console.log("没有指定 --font，PDF 将自动使用默认兜底字体（Node 端优先探测系统宋体/中文字体）");
 	console.log("  想换字体可以加 --font=字体文件（TTF / OTF，字体集合 .ttc 也可以）");
 }
 
