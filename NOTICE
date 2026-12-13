@@ -38,6 +38,15 @@ dependencies that are installed together with this package.
 7. regenerator-runtime — MIT License
    Copyright (c) 2014-present, Facebook, Inc.
 
+8. Noto Serif CJK SC — SIL Open Font License 1.1 (bundled subset)
+   Copyright © 2017-2024 Adobe (http://www.adobe.com/).
+   The file assets/fonts/NotoSerifSC-Builtin.otf is a GB2312 subset of
+   Noto Serif CJK SC Regular (https://github.com/notofonts/noto-cjk),
+   created with fontTools pyftsubset. It is shipped as
+   assets/fonts/NotoSerifSC-Builtin.otf and used as the default font when an
+   OFD file has no embedded fonts. The full OFL 1.1 text is included in
+   assets/fonts/LICENSE-NotoSerifCJK.txt.
+
 -------------------------------------------------------------------------------
 MIT License
 

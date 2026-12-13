@@ -47,3 +47,18 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	}
 	return parts.join("");
 }
+
+/**
+ * 把 Base64 字符串解码成字节（忽略换行和空白）。
+ *
+ * 环境自带的 atob 在浏览器、Node 16 以上、各种 Worker 里都是全局可用的，所以直接用它。
+ * atob 返回的是「每个字符对应一个字节」的二进制字符串，逐字符取码位即可还原。
+ */
+export function base64ToBytes(base64: string): Uint8Array {
+	const binary = atob(base64.replace(/\s+/g, ""));
+	const bytes = new Uint8Array(binary.length);
+	for (let index = 0; index < binary.length; index += 1) {
+		bytes[index] = binary.charCodeAt(index);
+	}
+	return bytes;
+}

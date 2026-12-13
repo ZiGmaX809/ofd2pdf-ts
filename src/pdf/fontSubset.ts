@@ -22,6 +22,8 @@
  * 实例在整个进程里只创建一次，之后反复使用。
  */
 
+import { base64ToBytes } from "../render/base64";
+
 /**
  * 本模块用到的 wasm 导出函数。
  * harfbuzzjs 只给「排版」部分写了类型声明，裁剪部分没有，这里按 HarfBuzz 的 C 接口手工声明。
@@ -85,22 +87,11 @@ const HB_SUBSET_FLAGS_NO_HINTING = 1;
 /** 引擎实例的创建过程；undefined 表示还没用过（创建失败时会被清掉，下次重新尝试） */
 let engine: Promise<HarfBuzzSubsetEngine> | undefined;
 
-/** 把 Base64 文本解码成字节（Node 16+ 与浏览器都有全局的 atob） */
-function decodeBase64(base64: string): Uint8Array {
-	// 生成的模块里为了可读性加了换行，解码前先去掉
-	const binary = atob(base64.replace(/\s+/g, ""));
-	const bytes = new Uint8Array(binary.length);
-	for (let index = 0; index < binary.length; index += 1) {
-		bytes[index] = binary.charCodeAt(index);
-	}
-	return bytes;
-}
-
 /** 加载并初始化 wasm 引擎 */
 async function createEngine(): Promise<HarfBuzzSubsetEngine> {
 	// 动态 import：让打包工具把那段 890 KB 的 Base64 拆成单独的文件，用到时才加载
 	const { HARFBUZZ_SUBSET_WASM_BASE64: base64 } = await import("./harfbuzzWasm.js");
-	const instantiated = (await WebAssembly.instantiate(decodeBase64(base64))) as
+	const instantiated = (await WebAssembly.instantiate(base64ToBytes(base64))) as
 		| WebAssembly.Instance
 		| { instance: WebAssembly.Instance };
 	// 直接传字节时，运行环境返回的有时就是实例本身、有时外面还包了一层，两种都认

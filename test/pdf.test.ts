@@ -258,12 +258,29 @@ describe("PDF：文字、图片、渐变", () => {
 		expect(content).toContain("1 0 0 -1 8 4 Tm\n");
 	});
 
-	it("中文文字：没有兜底字体时报错，而不是生成缺字的 PDF", async () => {
+	it("中文文字：没给兜底字体时用内置宋体写入（默认行为）", async () => {
+		const files = filesOf(
+			'<ofd:TextObject ID="t1" Boundary="0 0 50 10" Size="4"><ofd:TextCode X="0" Y="4">你好</ofd:TextCode></ofd:TextObject>',
+		);
+		const { pdf, warnings } = await convert(files);
+		// 内置宋体覆盖了这两个字，不需要回退，也没有缺字告警
+		expect(warnings).toEqual([]);
+		const type0 = resourceOf(pdf.getPage(0), "Font", "F1");
+		expect(type0 instanceof PDFDict ? String(type0.get(PDFName.of("BaseFont"))) : "").toMatch(
+			/NotoSerifCJK/,
+		);
+		// 内容流里写了两个字（字形编号非 0），说明文字真的用内置字体画了
+		const written = contentOf(pdf.getPage(0)).match(/<([0-9A-F]{4,})>\s*Tj/i)?.[1] ?? "";
+		expect(written).toHaveLength(8);
+		expect(written).not.toBe("00000000");
+	});
+
+	it("中文文字：builtinFont: false 且没给兜底字体时报错，而不是生成缺字的 PDF", async () => {
 		const files = filesOf(
 			'<ofd:TextObject ID="t1" Boundary="0 0 50 10" Size="4"><ofd:TextCode X="0" Y="4">你好</ofd:TextCode></ofd:TextObject>',
 		);
 		const doc = await parseOfd(await buildOfd(files));
-		await expect(convertToPdf(doc)).rejects.toMatchObject({
+		await expect(convertToPdf(doc, { builtinFont: false })).rejects.toMatchObject({
 			code: OfdErrorCode.UnsupportedFeature,
 		});
 	});
@@ -654,14 +671,76 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(contentOf(pdf.getPage(0))).toContain(`<${glyphHex(ren)}${glyphHex(lian)}> Tj`);
 	});
 
-	it("兜底字体是字体集合（.ttc）：直接报错并说明原因，不会悄悄生成一份缺字的 PDF", async () => {
-		const doc = await parseOfd(await buildOfd(filesWithFont(plainText("你好"))));
+	it("兜底字体是字体集合（.ttc）：按 family 挑一个字面嵌进 PDF", async () => {
+		// 两个字体面：FaceAlpha 认识「人」，FaceBeta 认识「脸」
+		const alpha = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "FaceAlpha",
+		});
+		const beta = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[LIAN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "FaceBeta",
+		});
+		const collection = buildTtc([alpha, beta]);
+		const { pdf, warnings } = await convert(filesWithFont(plainText("脸")), {
+			fallbackFont: { family: "FaceBeta", data: collection },
+		});
+		// 文件里只写了字体名、没有字体文件，所以先有一条回退告警；之后用 TTC 里的 FaceBeta 写
+		expect(warnings.map((warning) => warning.message)).toEqual([
+			"字体「子集宋体」没有内嵌字体文件，改用兜底字体",
+		]);
+		const { type0, descriptor } = fontPartsOf(pdf.getPage(0));
+		// PDF 里的字体名来自挑中的那个字面
+		expect(String(type0?.lookup(PDFName.of("BaseFont")))).toMatch(/FaceBeta/);
+		const program = fontkit.create(
+			decodedBytesOf(streamOf(pdf.getPage(0), descriptor, "FontFile2")),
+		);
+		expect(program.hasGlyphForCodePoint(LIAN)).toBe(true);
+		expect(program.hasGlyphForCodePoint(REN)).toBe(false);
+	});
+
+	it("字体集合（.ttc）：family 用简体写法也能挑中繁体命名的字面，并优先常规体", async () => {
+		// 名字模拟 macOS 的 Songti.ttc：「宋體-簡 黑體」「宋體-簡 標準體」。
+		// 用户传的 family 是简体的「宋体」，要能匹配上，并挑常规体而不是黑体
+		const black = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "宋體-簡 黑體",
+		});
+		const regular = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "宋體-簡 標準體",
+		});
+		const { pdf } = await convert(filesWithFont(plainText("人")), {
+			fallbackFont: { family: "宋体", data: buildTtc([black, regular]) },
+		});
+		// 看嵌进 PDF 的字体程序里记的名字（PDF 的 BaseFont 只保留可打印 ASCII，中文名会被替换掉）
+		const { descriptor } = fontPartsOf(pdf.getPage(0));
+		const program = fontkit.create(
+			decodedBytesOf(streamOf(pdf.getPage(0), descriptor, "FontFile2")),
+		);
+		expect(program.postscriptName).toContain("標準體");
+	});
+
+	it("坏掉的字体集合（.ttc）：报错并说明原因", async () => {
+		// 标识是 ttcf，但字体面偏移指向文件之外
+		const broken = new Uint8Array(24);
+		broken.set([0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0, 0, 1], 0);
+		new DataView(broken.buffer).setUint32(12, 0xffff, false);
+		const doc = await parseOfd(await buildOfd(filesWithFont(plainText("人"))));
 		await expect(
-			convertToPdf(doc, { fallbackFont: { family: "Fallback", data: buildTtc([buildTtf()]) } }),
+			convertToPdf(doc, { fallbackFont: { family: "Fallback", data: broken } }),
 		).rejects.toMatchObject({
 			code: OfdErrorCode.InvalidArgument,
 			message:
-				"fallbackFont 指定的字体无法嵌入 PDF：这个文件是字体集合文件（.ttc，一个文件里装了多个字体），请提供单个字体的 TTF / OTF 文件",
+				"fallbackFont 指定的字体无法嵌入 PDF：这个文件是字体集合（.ttc），但里面没有可用的字体",
 		});
 	});
 
@@ -718,7 +797,10 @@ describe("PDF：内嵌字体、兜底字体", () => {
 
 	it("内嵌字体里没有的字：没有别的字体可换时，告警里列出画不出来的字", async () => {
 		const own = buildTtf({ glyphCount: 3, cmap: new Map([[REN, 1]]) });
-		const { pdf, warnings } = await convert(filesWithFont(plainText("人脸"), own));
+		// 关掉内置宋体，模拟「一个能换的字体都没有」
+		const { pdf, warnings } = await convert(filesWithFont(plainText("人脸"), own), {
+			builtinFont: false,
+		});
 		expect(warnings.map((warning) => warning.message)).toEqual([
 			"字体「子集宋体」里没有「脸」字的字形，PDF 里这些字显示不出来",
 		]);
@@ -768,7 +850,8 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(contentOf(withFallback.pdf.getPage(0))).toContain("<00010002> Tj");
 
 		const doc = await parseOfd(await buildOfd(files));
-		await expect(convertToPdf(doc)).rejects.toMatchObject({
+		// 关掉内置宋体之后，这种文件一个可用的字体都没有
+		await expect(convertToPdf(doc, { builtinFont: false })).rejects.toMatchObject({
 			code: OfdErrorCode.UnsupportedFeature,
 		});
 	});

@@ -8,21 +8,20 @@
  *
  * 可选参数：
  *   --out=目录        输出目录，默认 demo-out
- *   --font=字体文件   兜底字体（TTF/OTF）。文件没有内嵌字体时，转 PDF 必须提供。
- *                     不指定时会自动找一个本机可用的字体（见 findLocalFont），找不到再提示怎么传
+ *   --font=字体文件   兜底字体（TTF/OTF/TTC）。不指定时用库里内置的宋体（Noto Serif CJK SC 的
+ *                     GB2312 子集），装上就能转 PDF；指定别的字体可以覆盖它
  *
  * 输出（写到输出目录）：
  *   preview.html      网页预览：所有页面的 SVG 按顺序排好，浏览器打开即可看
  *   page-1.svg …      每页的独立 SVG（自包含，可直接放进网页或另存）
- *   output.pdf        转换出的 PDF（没给兜底字体且文件里没有可用字体时跳过）
+ *   output.pdf        转换出的 PDF
  *   text.txt          每页提取出的文字
  *
  * 渲染告警（比如某张图片格式不支持）会实时打印出来，方便对照着看少了什么。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pageText, parseOfd, renderPageSvg, sniffFontFile } from "../dist/index.js";
+import { pageText, parseOfd, renderPageSvg } from "../dist/index.js";
 import { convertToPdf } from "../dist/pdf.js";
 
 // ---------------------------------------------------------------------------
@@ -54,51 +53,15 @@ if (!ofdPath) {
 }
 const outDir = resolve(flags.get("out") ?? "demo-out");
 
-/**
- * 找一个本机可用的兜底字体（用户没有指定 --font 时用）。
- *
- * PDF 必须把字体程序嵌进文件，所以转 PDF 一定要有字体。这里按「常见、含中文、单个字体文件」的顺序
- * 试几个本机常见位置：字体集合（.ttc）不能用（一个文件里装了多个字体，PDF 嵌入接口不接受），
- * 大小写特殊、只有几 KB 的也不试。都找不到时返回 undefined，由调用方提示用户用 --font 指定。
- */
-function findLocalFont() {
-	const candidates = [
-		// macOS：Arial Unicode 含中文字形，几乎每台机器都有
-		"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-		// macOS / Linux 用户自己装的思源黑体、Noto 之类
-		join(homedir(), "Library/Fonts/SourceHanSansSC-Regular.otf"),
-		join(homedir(), "Library/Fonts/SourceHanSansSC-Regular.ttf"),
-		"/Library/Fonts/SourceHanSansSC-Regular.otf",
-		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", // 字体集合，下面会排除
-		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf",
-		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-	];
-	for (const path of candidates) {
-		if (!existsSync(path)) continue;
-		try {
-			const data = readFileSync(path);
-			// 只接受单个的 TTF / OTF：字体集合（.ttc）和其它格式嵌不进 PDF
-			const format = sniffFontFile(new Uint8Array(data));
-			if (format === "truetype" || format === "opentype") return { path, data };
-		} catch {
-			// 读不了就试下一个
-		}
-	}
-	return undefined;
-}
-
-let fontPath = flags.get("font");
+/** 用户用 --font 指定的字体；不指定时为 undefined，PDF 转换会用库内置的宋体 */
 let fallbackFont;
+const fontPath = flags.get("font");
 if (fontPath) {
-	fallbackFont = new Uint8Array(readFileSync(fontPath));
+	fallbackFont = { family: fontPath, data: new Uint8Array(readFileSync(fontPath)) };
+	console.log(`使用指定的字体：${fontPath}`);
 } else {
-	const local = findLocalFont();
-	if (local) {
-		fontPath = local.path;
-		fallbackFont = new Uint8Array(local.data);
-		console.log(`没有指定 --font，自动使用本机字体：${local.path}`);
-		console.log("  想换字体可以加 --font=字体文件（单个字体的 TTF / OTF，要包含文档里用到的文字）");
-	}
+	console.log("没有指定 --font，PDF 将使用内置宋体（Noto Serif CJK SC 的 GB2312 子集，OFL 许可）");
+	console.log("  想换字体可以加 --font=字体文件（TTF / OTF，字体集合 .ttc 也可以）");
 }
 
 // ---------------------------------------------------------------------------
@@ -185,10 +148,7 @@ console.log(`文字提取完成 → ${join(outDir, "text.txt")}（开头预览�
 // ---------------------------------------------------------------------------
 
 try {
-	const options = { onWarning };
-	if (fallbackFont) {
-		options.fallbackFont = { family: "Fallback", data: fallbackFont };
-	}
+	const options = { onWarning, fallbackFont };
 	const pdf = await convertToPdf(doc, options);
 	writeFileSync(join(outDir, "output.pdf"), pdf);
 	console.log(`PDF 转换完成：${(pdf.length / 1024).toFixed(0)} KB → ${join(outDir, "output.pdf")}`);

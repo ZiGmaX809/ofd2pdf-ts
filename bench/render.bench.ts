@@ -118,6 +118,16 @@ it("性能基准：解析 / 绘制指令 / SVG / 文字提取 / PDF", async () =
 		bench.add("转单页 PDF（兜底字体已初始化）", async () => {
 			await convertToPdf(doc, { fallbackFont });
 		});
+	} else {
+		// 没指定外部字体时测内置宋体：第一次转换包含读取字体文件、解析字体的开销
+		const start = performance.now();
+		await convertToPdf(doc);
+		console.log(
+			`内置宋体首次转换（含读取与解析字体）：${(performance.now() - start).toFixed(0)} ms`,
+		);
+		bench.add("转单页 PDF（内置宋体已初始化）", async () => {
+			await convertToPdf(doc);
+		});
 	}
 	const tasks = await bench.run();
 

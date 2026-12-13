@@ -810,20 +810,79 @@ export function buildOtf(options: OtfOptions): Uint8Array {
 // 字体集合
 // ---------------------------------------------------------------------------
 
-/** 把几个字体文件装进一个字体集合（.ttc） */
+/**
+ * 把几个字体文件装进一个字体集合（.ttc）。
+ *
+ * .ttc 与普通字体的区别只有一处：表记录里的偏移是「从 .ttc 文件开头算起」的绝对值。
+ * 所以这里不能把各个字体文件原样拼在一起，要把表数据搬到新位置并改写偏移
+ * （与 src/render/fontCollection.ts 读到的那种真实文件结构一致）。
+ */
 export function buildTtc(fonts: readonly Uint8Array[]): Uint8Array {
-	const offsets: number[] = [];
-	let offset = 12 + 4 * fonts.length;
-	for (const font of fonts) {
-		offsets.push(offset);
-		offset += font.length;
+	const faces = fonts.map((font) => {
+		const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
+		const tables: { tag: number; checksum: number; data: Uint8Array }[] = [];
+		for (let index = 0, count = view.getUint16(4, false); index < count; index += 1) {
+			const at = 12 + index * 16;
+			const offset = view.getUint32(at + 8, false);
+			const length = view.getUint32(at + 12, false);
+			tables.push({
+				tag: view.getUint32(at, false),
+				checksum: view.getUint32(at + 4, false),
+				data: font.subarray(offset, offset + length),
+			});
+		}
+		return {
+			version: view.getUint32(0, false),
+			searchRange: view.getUint16(6, false),
+			entrySelector: view.getUint16(8, false),
+			rangeShift: view.getUint16(10, false),
+			tables,
+		};
+	});
+
+	const headerSize = 12 + faces.length * 4;
+	// 各个字体面的表目录依次排在文件头之后，表数据放在所有目录之后
+	const directoryOffsets: number[] = [];
+	let cursor = headerSize;
+	for (const face of faces) {
+		directoryOffsets.push(cursor);
+		cursor += 12 + face.tables.length * 16;
 	}
-	const writer = new ByteWriter().u32(tagNumber("ttcf")).u32(0x00010000).u32(fonts.length);
-	for (const value of offsets) {
-		writer.u32(value);
+	// 表数据的位置：先算好每张表放在哪里，再统一写
+	const tableOffsets: number[][] = [];
+	for (const face of faces) {
+		const offsets: number[] = [];
+		for (const table of face.tables) {
+			cursor = (cursor + 3) & ~3;
+			offsets.push(cursor);
+			cursor += table.data.length;
+		}
+		tableOffsets.push(offsets);
 	}
-	for (const font of fonts) {
-		writer.raw(font);
+	const out = new Uint8Array(cursor);
+	const view = new DataView(out.buffer);
+	// 文件头："ttcf"、版本 1、字体面个数、各个面的偏移
+	view.setUint32(0, tagNumber("ttcf"), false);
+	view.setUint32(4, 0x00010000, false);
+	view.setUint32(8, faces.length, false);
+	for (const [index, offset] of directoryOffsets.entries()) {
+		view.setUint32(12 + index * 4, offset, false);
 	}
-	return writer.toUint8Array();
+	for (const [faceIndex, face] of faces.entries()) {
+		const start = directoryOffsets[faceIndex] ?? 0;
+		view.setUint32(start, face.version, false);
+		view.setUint16(start + 4, face.tables.length, false);
+		view.setUint16(start + 6, face.searchRange, false);
+		view.setUint16(start + 8, face.entrySelector, false);
+		view.setUint16(start + 10, face.rangeShift, false);
+		for (const [tableIndex, table] of face.tables.entries()) {
+			const at = start + 12 + tableIndex * 16;
+			view.setUint32(at, table.tag, false);
+			view.setUint32(at + 4, table.checksum, false);
+			view.setUint32(at + 8, tableOffsets[faceIndex]?.[tableIndex] ?? 0, false);
+			view.setUint32(at + 12, table.data.length, false);
+			out.set(table.data, tableOffsets[faceIndex]?.[tableIndex] ?? 0);
+		}
+	}
+	return out;
 }

@@ -87,6 +87,8 @@ import type {
 import type { OfdDocument } from "../model/document";
 import type { OfdFontResource, OfdPage } from "../model/types";
 import { type ParseOptions, parseOfd } from "../parse/parser";
+import { loadBuiltinFont } from "../render/builtinFont";
+import { extractFaceFromCollection } from "../render/fontCollection";
 import {
 	type FontFileFormat,
 	type FontOptions,
@@ -109,6 +111,12 @@ import "regenerator-runtime/runtime.js";
 
 /** PDF 转换的选项 */
 export interface PdfConvertOptions extends DisplayListOptions, FontOptions, RenderOptionsBase {
+	/**
+	 * 没有传 fallbackFont 时，是否使用包里内置的宋体（Noto Serif CJK SC 的 GB2312 子集）来写缺字体的文字。
+	 * 默认 true——绝大多数电子发票不内嵌字体，内置字体让「装上就能导出 PDF」成立。
+	 * 设为 false 后行为与旧版一致：没有 fallbackFont 时，这类文字没有可用字体，转换报错。
+	 */
+	readonly builtinFont?: boolean;
 	/** 是否把 OFD 的文档信息（标题、作者、主题、关键字、时间）写进 PDF 的属性里，默认 true */
 	readonly metadata?: boolean;
 	/** 覆盖 PDF 属性里的「生成程序」字段，默认是本库的名字 */
@@ -477,8 +485,12 @@ function toUnicodeCMap(textLayer: ReadonlyMap<number, readonly number[]>): strin
  */
 function postscriptNameOf(bytes: Uint8Array): string | undefined {
 	try {
-		// PDF 的名字里不能有空格、斜杠这类特殊符号。子集字体名里的加号（ABCDEF+Name）是合法的，保留
-		return fontkit.create(bytes).postscriptName?.replace(/[\s/#()[\]<>%]/g, "-");
+		// PDF 的名字只能可靠地表示可打印 ASCII：空格、斜杠这类分隔符和中文都要换掉
+		// （PDF 名字里的中文只能按字节转义，阅读器显示出来是乱码）。子集字体名里的加号（ABCDEF+Name）是合法的，保留
+		return fontkit
+			.create(bytes)
+			.postscriptName?.replace(/[^\x21-\x7e]/g, "-")
+			.replace(/[/#%()[\]<>{}]/g, "-");
 	} catch {
 		return undefined;
 	}
@@ -697,7 +709,7 @@ class PdfConverter {
 			throw new OfdError(
 				OfdErrorCode.UnsupportedFeature,
 				`有 ${this.#undrawnTexts} 段文字因为没有可用的字体而无法写入 PDF。` +
-					"PDF 必须嵌入字体程序：请通过 fallbackFont 选项提供一个字体文件（单个字体的 TTF / OTF，包含文档里用到的文字）",
+					"PDF 必须嵌入字体程序：请通过 fallbackFont 选项提供一个字体文件（单个字体的 TTF / OTF，包含文档里用到的文字），或者不要关闭内置字体（builtinFont: false）",
 				{ path: this.#ofd.documentFile },
 			);
 		}
@@ -955,10 +967,16 @@ class PdfConverter {
 	 * 没给的话，纯拉丁字符的文字还能用 PDF 标准字体；再不行就没有可用的字体（undefined）
 	 */
 	#fallbackKeyFor(textOp: TextOp): FontKey | undefined {
+		// 调用方给了兜底字体就用它
 		if (this.#options.fallbackFont !== undefined) {
 			return FALLBACK;
 		}
-		return textOp.chars.every((char) => isLatinText(char.text)) ? LATIN : undefined;
+		// 没给时：纯拉丁字符的文字用 PDF 标准字体（不必为几个字母嵌入整个中文字体）；
+		// 其余文字用包里内置的宋体（除非显式关掉）
+		if (textOp.chars.every((char) => isLatinText(char.text))) {
+			return LATIN;
+		}
+		return this.#options.builtinFont !== false ? FALLBACK : undefined;
 	}
 
 	/** 把一段文字里的每个字登记到某个字体来源名下（裁剪字体时要把它们全部保留） */
@@ -999,8 +1017,9 @@ class PdfConverter {
 				return undefined;
 			}
 			const format = sniffFontFile(bytes);
-			// pdf-lib 只能嵌入 TrueType / OpenType 这两种带 sfnt 容器的单个字体文件
-			if (!isEmbeddableFont(format)) {
+			// pdf-lib 只能嵌入 TrueType / OpenType 这两种带 sfnt 容器的单个字体文件。
+			// 字体集合（.ttc）也接受：嵌入时会从中取出一个字体面（见 #embedFontFile）
+			if (!isEmbeddableFont(format) && format !== "collection") {
 				this.#warn(
 					page,
 					undefined,
@@ -1120,6 +1139,7 @@ class PdfConverter {
 				bytes,
 				this.#textOf(resource),
 				true,
+				resource.fontName,
 			);
 			this.#embedded.set(resource, Promise.resolve(font));
 		} catch (error) {
@@ -1138,17 +1158,25 @@ class PdfConverter {
 	 */
 	async #embedFallbackFont(text: string): Promise<TextFont> {
 		const input = this.#options.fallbackFont;
-		if (!input) {
-			throw new OfdError(OfdErrorCode.InvalidArgument, "没有提供 fallbackFont");
-		}
 		try {
-			const font = await this.#embedFontFile(input.family, toBytes(input.data), text, false);
-			this.#warnMissingGlyphs(input.family, font, text);
+			// 没传 fallbackFont 时用包里内置的宋体（见 render/builtinFont.ts）。
+			// 内置字体也是「兜底字体」，缺字时同样会列进告警
+			const source = input ?? (await loadBuiltinFont());
+			const font = await this.#embedFontFile(
+				source.family,
+				toBytes(source.data),
+				text,
+				false,
+				source.family,
+			);
+			this.#warnMissingGlyphs(source.family, font, text);
 			return font;
 		} catch (error) {
 			throw new OfdError(
 				OfdErrorCode.InvalidArgument,
-				`fallbackFont 指定的字体无法嵌入 PDF：${(error as Error).message}`,
+				input
+					? `fallbackFont 指定的字体无法嵌入 PDF：${(error as Error).message}`
+					: `内置字体无法嵌入 PDF：${(error as Error).message}`,
 				{ cause: error },
 			);
 		}
@@ -1187,7 +1215,16 @@ class PdfConverter {
 		bytes: Uint8Array,
 		text: string,
 		ownEmbedded: boolean,
+		familyHint: string,
 	): Promise<TextFont> {
+		// 字体集合（.ttc）：先按字体名挑一个字面，拼成独立的字体文件。PDF 只能嵌入单个字体
+		if (sniffFontFile(bytes) === "collection") {
+			const face = extractFaceFromCollection(bytes, familyHint);
+			if (!face) {
+				throw new Error("这个文件是字体集合（.ttc），但里面没有可用的字体");
+			}
+			bytes = face;
+		}
 		const format = sniffFontFile(bytes);
 		if (!isEmbeddableFont(format)) {
 			throw new Error(`这个文件是${describeUnusableFont(format)}，请提供单个字体的 TTF / OTF 文件`);
@@ -1387,7 +1424,7 @@ class PdfConverter {
 				plan.page,
 				undefined,
 				"FONT_FALLBACK",
-				`这一页有 ${missing} 段文字没有可用的字体（文件没有内嵌，调用方也没有提供 fallbackFont）`,
+				`这一页有 ${missing} 段文字没有可用的字体（文件没有内嵌字体文件，调用方没有提供 fallbackFont，内置字体也被关闭了）`,
 			);
 		}
 		return fonts;
