@@ -30,8 +30,8 @@
  * PDF 必须把字体程序嵌进文件，不能像 SVG 那样「交给系统字体显示」。取字体的顺序：
  *   1. 文字对象引用的、文件内嵌的字体；
  *   2. 调用方给的兜底字体（fallbackFont）；
- *   3. 纯拉丁字符的文字用 PDF 标准字体：声明等宽字体用 Courier、无衬线用 Helvetica，
- *      其余（宋体等中文字体、Times 系、未声明）用 Times；可以用 latinFont 强制指定。
+ *   3. 纯拉丁字符的文字用 PDF 标准字体：无衬线声明用 Helvetica，其余用 Times；
+ *      latinFont 可强制指定 Times / Helvetica / Courier。
  * 三者都没有时这段文字写不进 PDF。这种情况会直接报错，而不是悄悄生成一份缺字的 PDF。
  * 内嵌字体嵌不进 PDF、或者它缺这段文字里的个别字时，这段文字同样改用第 2、3 项，并给出告警。
  *
@@ -120,9 +120,8 @@ export interface PdfConvertOptions extends DisplayListOptions, FontOptions, Rend
 	readonly builtinFont?: boolean;
 	/**
 	 * 纯英文数字用哪种字体，默认 "auto"：
-	 *   - "auto"：按文件里声明的字体选——等宽字体（Courier New 等）用 Courier，
-	 *     无衬线字体（Arial、黑体等）用 Helvetica，其余（宋体、楷体、未声明等）用 Times。
-	 *     Times 是中文文档里常见的西文搭配，字形也和宋体自带的西文很接近；
+	 *   - "auto"：声明无衬线字体（Arial、黑体等）时用 Helvetica，其余（宋体、楷体、
+	 *     Courier New、未声明等）用 Times——Times 笔画细，是中文文档里常见的西文搭配；
 	 *   - "times" / "helvetica" / "courier"：忽略声明，纯英文数字一律用这一款 PDF 标准字体。
 	 * 传了 fallbackFont 时，纯英文数字在 "auto" 下仍用 fallbackFont；显式指定本选项则本选项优先。
 	 */
@@ -184,11 +183,11 @@ function isOwnFont(key: FontKey): key is OfdFontResource {
 }
 
 /**
- * 纯拉丁文字用哪种 PDF 标准字体——尽量贴近文件里声明的字体：
- *   - 声明等宽字体（Courier New、Consolas…）→ Courier（等宽，字形也接近 Courier New）
+ * 纯拉丁文字用哪种 PDF 标准字体：
  *   - 声明无衬线字体（Arial、黑体、雅黑…）→ Helvetica（Helvetica 与 Arial 宽度、字形接近）
- *   - 其余（宋体、仿宋、楷体、Times 系、或者没写字体）→ undefined，由调用方用 Times。
- *     Times 是中文文档里最常见的西文搭配，字形也和宋体自带的西文很接近。
+ *   - 其余（宋体、仿宋、楷体、Courier New、Times 系、没写字体）→ undefined，由调用方用 Times。
+ *     Times 是中文文档里最常见的西文搭配，笔画比阅读器给 Courier 配的替代字体细；
+ *     Courier New 这类等宽字体没有可随包分发的同款开源字体（替代字体都比它粗），所以也走 Times。
  * 调用方还可以用 latinFont 选项强制指定，见 PdfConvertOptions。
  */
 function latinStandardKey(textOp: TextOp): LatinKey | undefined {
@@ -197,13 +196,6 @@ function latinStandardKey(textOp: TextOp): LatinKey | undefined {
 		return undefined;
 	}
 	const names = `${resource.fontName} ${resource.familyName ?? ""}`.toLowerCase();
-	if (
-		["courier", "consolas", "monaco", "monospace", "mono", "等宽"].some((hint) =>
-			names.includes(hint),
-		)
-	) {
-		return LATIN_MONO;
-	}
 	if (
 		[
 			"arial",

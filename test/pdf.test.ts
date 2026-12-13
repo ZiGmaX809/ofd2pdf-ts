@@ -676,17 +676,19 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(contentOf(pdf.getPage(0))).toContain(`<${glyphHex(ren)}${glyphHex(lian)}> Tj`);
 	});
 
-	it("纯拉丁文字：按声明的字体选 PDF 标准字体（Courier / Helvetica / Times）", async () => {
-		const cases = [
-			["Courier New", "Courier"],
-			["Arial", "Helvetica"],
+	it("纯拉丁文字：默认用 Times，声明无衬线字体时用 Helvetica", async () => {
+		// Courier New 这类等宽字体没有可随包分发的同款开源字体（替代字体都比它粗），
+		// 默认也用 Times；想保留等宽可以用 latinFont: "courier"
+		for (const [declared, expected] of [
+			["Courier New", "Times-Roman"],
 			["Times New Roman", "Times-Roman"],
-		] as const;
-		for (const [declared, expected] of cases) {
+			["Arial", "Helvetica"],
+		] as const) {
 			const { pdf } = await convert(filesWithFont(plainText("ABC123"), undefined, declared));
 			const font = resourceOf(pdf.getPage(0), "Font", "F1");
-			const baseFont = font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "";
-			expect(baseFont).toBe(`/${expected}`);
+			expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
+				`/${expected}`,
+			);
 		}
 	});
 
@@ -702,7 +704,7 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		);
 	});
 
-	it('latinFont: "courier" 可以把英文数字强制换成 Courier', async () => {
+	it('latinFont: "courier" 可以把英文数字强制换成等宽字体', async () => {
 		const { pdf } = await convert(filesWithFont(plainText("0500017")), { latinFont: "courier" });
 		const font = resourceOf(pdf.getPage(0), "Font", "F1");
 		expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
