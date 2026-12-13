@@ -170,6 +170,7 @@ PDF 专属选项：
 | `metadata`    | 是否把 OFD 文档信息写进 PDF 属性，默认 true                                                  |
 | `producer`    | 覆盖 PDF 里的「生成程序」字段                                                                |
 | `builtinFont` | 是否允许使用内置宋体，默认 true；设为 false 后，没传 fallbackFont 时缺字体的文字会让转换报错 |
+| `latinFont`   | 英文数字用哪种字体：`"auto"`（默认，按声明字体选）/ `"times"` / `"helvetica"` / `"courier"`  |
 
 解析选项（`parseOfd` 的第二个参数）：
 

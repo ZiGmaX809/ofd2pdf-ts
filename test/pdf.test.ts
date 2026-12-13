@@ -690,15 +690,24 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		}
 	});
 
-	it("纯拉丁文字：声明的是宋体时用内置宋体，和 HTML 里的字形保持一致", async () => {
-		// 发票里的发票代码、税号等数字就是这种：字体声明为宋体，文字全是拉丁字符。
-		// HTML 里这些数字跟着宋体显示；PDF 若改用 Times，看起来会不一样
+	it("纯拉丁文字：声明的是宋体时用 Times（中文文档里常见的西文搭配）", async () => {
+		// 发票里的发票代码、税号等数字就是这种：字体声明为宋体，文字全是拉丁字符
 		const { pdf, warnings } = await convert(filesWithFont(plainText("0500017")));
 		expect(warnings.map((warning) => warning.message)).toEqual([
 			"字体「子集宋体」没有内嵌字体文件，改用兜底字体",
 		]);
-		const { type0 } = fontPartsOf(pdf.getPage(0));
-		expect(String(type0?.lookup(PDFName.of("BaseFont")))).toMatch(/NotoSerifCJK/);
+		const font = resourceOf(pdf.getPage(0), "Font", "F1");
+		expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
+			"/Times-Roman",
+		);
+	});
+
+	it('latinFont: "courier" 可以把英文数字强制换成 Courier', async () => {
+		const { pdf } = await convert(filesWithFont(plainText("0500017")), { latinFont: "courier" });
+		const font = resourceOf(pdf.getPage(0), "Font", "F1");
+		expect(font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "").toBe(
+			"/Courier",
+		);
 	});
 
 	it("兜底字体是字体集合（.ttc）：按 family 挑一个字面嵌进 PDF", async () => {

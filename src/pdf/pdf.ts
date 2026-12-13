@@ -30,8 +30,8 @@
  * PDF 必须把字体程序嵌进文件，不能像 SVG 那样「交给系统字体显示」。取字体的顺序：
  *   1. 文字对象引用的、文件内嵌的字体；
  *   2. 调用方给的兜底字体（fallbackFont）；
- *   3. 纯拉丁字符的文字用 PDF 标准字体：等宽 / 无衬线 / 衬线各选一款，
- *      和 HTML 里按 font-family 找到的字体尽量接近；声明的是中文字体时随内置/兜底字体。
+ *   3. 纯拉丁字符的文字用 PDF 标准字体：声明等宽字体用 Courier、无衬线用 Helvetica，
+ *      其余（宋体等中文字体、Times 系、未声明）用 Times；可以用 latinFont 强制指定。
  * 三者都没有时这段文字写不进 PDF。这种情况会直接报错，而不是悄悄生成一份缺字的 PDF。
  * 内嵌字体嵌不进 PDF、或者它缺这段文字里的个别字时，这段文字同样改用第 2、3 项，并给出告警。
  *
@@ -118,6 +118,15 @@ export interface PdfConvertOptions extends DisplayListOptions, FontOptions, Rend
 	 * 设为 false 后行为与旧版一致：没有 fallbackFont 时，这类文字没有可用字体，转换报错。
 	 */
 	readonly builtinFont?: boolean;
+	/**
+	 * 纯英文数字用哪种字体，默认 "auto"：
+	 *   - "auto"：按文件里声明的字体选——等宽字体（Courier New 等）用 Courier，
+	 *     无衬线字体（Arial、黑体等）用 Helvetica，其余（宋体、楷体、未声明等）用 Times。
+	 *     Times 是中文文档里常见的西文搭配，字形也和宋体自带的西文很接近；
+	 *   - "times" / "helvetica" / "courier"：忽略声明，纯英文数字一律用这一款 PDF 标准字体。
+	 * 传了 fallbackFont 时，纯英文数字在 "auto" 下仍用 fallbackFont；显式指定本选项则本选项优先。
+	 */
+	readonly latinFont?: "auto" | "times" | "helvetica" | "courier";
 	/** 是否把 OFD 的文档信息（标题、作者、主题、关键字、时间）写进 PDF 的属性里，默认 true */
 	readonly metadata?: boolean;
 	/** 覆盖 PDF 属性里的「生成程序」字段，默认是本库的名字 */
@@ -175,12 +184,12 @@ function isOwnFont(key: FontKey): key is OfdFontResource {
 }
 
 /**
- * 纯拉丁文字用哪种 PDF 标准字体——尽量贴近 HTML 里看到的字形：
+ * 纯拉丁文字用哪种 PDF 标准字体——尽量贴近文件里声明的字体：
  *   - 声明等宽字体（Courier New、Consolas…）→ Courier（等宽，字形也接近 Courier New）
  *   - 声明无衬线字体（Arial、黑体、雅黑…）→ Helvetica（Helvetica 与 Arial 宽度、字形接近）
- *   - 声明拉丁衬线字体（Times New Roman、Georgia…）→ Times Roman
- *   - 声明的是中文字体（宋体、仿宋、楷体…）或没写字体 → undefined：
- *     HTML 里这些英文数字跟着那个中文字体显示，PDF 也应使用内置/兜底字体，而不是换成 Times。
+ *   - 其余（宋体、仿宋、楷体、Times 系、或者没写字体）→ undefined，由调用方用 Times。
+ *     Times 是中文文档里最常见的西文搭配，字形也和宋体自带的西文很接近。
+ * 调用方还可以用 latinFont 选项强制指定，见 PdfConvertOptions。
  */
 function latinStandardKey(textOp: TextOp): LatinKey | undefined {
 	const resource = textOp.font;
@@ -218,22 +227,7 @@ function latinStandardKey(textOp: TextOp): LatinKey | undefined {
 	) {
 		return LATIN_SANS;
 	}
-	if (
-		[
-			"times",
-			"serif",
-			"georgia",
-			"garamond",
-			"minion",
-			"cambria",
-			"roman",
-			"book",
-			"palatino",
-			"baskerville",
-		].some((hint) => names.includes(hint))
-	) {
-		return LATIN_SERIF;
-	}
+	// 衬线字体、中文字体、认不出来的字体名都交给调用方用 Times（见函数说明）
 	return undefined;
 }
 
@@ -1041,19 +1035,20 @@ class PdfConverter {
 	 * 其余文字用包里内置的宋体（除非显式关掉）；再不行就没有可用的字体（undefined）。
 	 */
 	#fallbackKeyFor(textOp: TextOp): FontKey | undefined {
+		const latin = textOp.chars.every((char) => isLatinText(char.text));
+		// 显式指定了纯英文数字用哪款标准字体时，它的优先级最高
+		const forced = this.#options.latinFont;
+		if (latin && forced !== undefined && forced !== "auto") {
+			return forced === "times" ? LATIN_SERIF : forced === "courier" ? LATIN_MONO : LATIN_SANS;
+		}
 		// 调用方给了兜底字体就用它
 		if (this.#options.fallbackFont !== undefined) {
 			return FALLBACK;
 		}
-		if (textOp.chars.every((char) => isLatinText(char.text))) {
-			// 纯拉丁文字：等宽 / 无衬线 / 衬线各用对应的 PDF 标准字体，和 HTML 里的字形接近，
-			// 也不必为几个字母嵌入整个中文字体
-			const standard = latinStandardKey(textOp);
-			if (standard) {
-				return standard;
-			}
-			// 声明的是中文字体：HTML 里英文数字跟着中文字体显示，PDF 也用内置/兜底字体
-			return this.#options.builtinFont !== false ? FALLBACK : LATIN_SERIF;
+		if (latin) {
+			// 纯拉丁文字：按声明的字体选一款 PDF 标准字体；声明的是宋体这类中文字体、
+			// 或者干脆没写字体时，用 Times（中文文档里常见的西文搭配，也不必嵌入中文字体）
+			return latinStandardKey(textOp) ?? LATIN_SERIF;
 		}
 		return this.#options.builtinFont !== false ? FALLBACK : undefined;
 	}
