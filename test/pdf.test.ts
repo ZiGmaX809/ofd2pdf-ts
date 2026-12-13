@@ -676,11 +676,10 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(contentOf(pdf.getPage(0))).toContain(`<${glyphHex(ren)}${glyphHex(lian)}> Tj`);
 	});
 
-	it("纯拉丁文字：默认用 Times，声明无衬线字体时用 Helvetica", async () => {
-		// Courier New 这类等宽字体没有可随包分发的同款开源字体（替代字体都比它粗），
-		// 默认也用 Times；想保留等宽可以用 latinFont: "courier"
+	it("纯拉丁文字：等宽声明用 Courier，无衬线用 Helvetica，其余用 Times", async () => {
+		// 等宽字体的文字按固定字宽逐字定位，必须用等宽字体；Times 的宽字母会压到下一个字上
 		for (const [declared, expected] of [
-			["Courier New", "Times-Roman"],
+			["Courier New", "Courier"],
 			["Times New Roman", "Times-Roman"],
 			["Arial", "Helvetica"],
 		] as const) {

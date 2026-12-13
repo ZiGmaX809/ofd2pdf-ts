@@ -101,7 +101,7 @@ PDF 必须把字体程序嵌进文件，不能像 SVG 那样交给系统字体�
 4. **支持字体集合（`.ttc`）**。macOS 的宋体是 `Songti.ttc`，Windows 的宋体是 `simsun.ttc`，都可以直接传。库会按 `family` 挑字体面（匹配简体/繁体/英文写法，优先常规体），取不出来时选常规体；单个字体面会被重新拼成独立字体再嵌入。
 5. **文件内嵌的字体优先**。只有它缺个别字、或者字体文件损坏时，才把那段文字改走兜底字体，并在告警里说明。
 6. 关掉内置字体：`convertToPdf(doc, { builtinFont: false })`。此时没传 `fallbackFont` 的缺字体文字会让转换报错（而不是悄悄生成缺字的 PDF）。
-7. **英文和数字默认用 Times**：声明无衬线字体（Arial、黑体等）时用 Helvetica；其余（宋体、楷体、Courier New、Times 等）都用 Times——Times 笔画细，是中文文档里常见的西文搭配。PDF 标准字体里没有与 Courier New 同款的可用字体（开源替代字体都比它粗），所以 Courier New 声明的编号默认也走 Times；确实需要等宽时可以写 `latinFont: "courier"`。
+7. **英文和数字按声明字体选**：声明等宽字体（Courier New 等）时用 Courier——这类文字按固定字宽逐字定位，换成 Times 后 M、G 这类宽字母会压到下一个字上；无衬线（Arial、黑体等）用 Helvetica；其余（宋体、楷体、Times 等）用 Times。想强制统一可用 `latinFont: "times" | "helvetica" | "courier"`，但把等宽文字强制成比例字体会出现重叠。
 
 字体相关的告警示例：
 
@@ -165,12 +165,12 @@ PDF 入口 `ofd2pdf-ts/pdf`：
 
 PDF 专属选项：
 
-| 选项          | 说明                                                                                                                |
-| ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `metadata`    | 是否把 OFD 文档信息写进 PDF 属性，默认 true                                                                         |
-| `producer`    | 覆盖 PDF 里的「生成程序」字段                                                                                       |
-| `builtinFont` | 是否允许使用内置宋体，默认 true；设为 false 后，没传 fallbackFont 时缺字体的文字会让转换报错                        |
-| `latinFont`   | 英文数字用哪种字体：`"auto"`（默认，无衬线声明用 Helvetica、其余用 Times）/ `"times"` / `"helvetica"` / `"courier"` |
+| 选项          | 说明                                                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata`    | 是否把 OFD 文档信息写进 PDF 属性，默认 true                                                                                         |
+| `producer`    | 覆盖 PDF 里的「生成程序」字段                                                                                                       |
+| `builtinFont` | 是否允许使用内置宋体，默认 true；设为 false 后，没传 fallbackFont 时缺字体的文字会让转换报错                                        |
+| `latinFont`   | 英文数字用哪种字体：`"auto"`（默认，等宽声明用 Courier、无衬线用 Helvetica、其余用 Times）/ `"times"` / `"helvetica"` / `"courier"` |
 
 解析选项（`parseOfd` 的第二个参数）：
 
