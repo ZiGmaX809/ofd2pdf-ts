@@ -236,7 +236,8 @@ describe("PDF：路径、裁剪、透明度", () => {
 
 describe("PDF：文字、图片、渐变", () => {
 	it("拉丁文字用 PDF 标准字体；没有 DeltaX 时按字号逐字定位", async () => {
-		const { pdf, warnings } = await convert(filesOf(LATIN_TEXT));
+		// 关掉内置宋体：这段文字没有声明字体，开启内置字体时会跟 HTML 一样落到宋体
+		const { pdf, warnings } = await convert(filesOf(LATIN_TEXT), { builtinFont: false });
 		const content = contentOf(pdf.getPage(0));
 		expect(content).toContain("BT\n0 Tr\n/F1 4 Tf\n");
 		// 文字矩阵：上下翻转（d = -1）、平移到 Boundary(10,20) + 首字位置(0,4) = (10, 24)
@@ -401,7 +402,11 @@ describe("PDF：内嵌字体、兜底字体", () => {
 	 * 只有一页的文档：页面内容是 pageContent，上面的文字写着 Font="5"，资源表里登记着 ID=5 的字体。
 	 * 给了 fontFile 就把它放进包里；不给则资源表里只有字体、没有字体文件——电子发票都是这样
 	 */
-	function filesWithFont(pageContent: string, fontFile?: Uint8Array): OfdFiles {
+	function filesWithFont(
+		pageContent: string,
+		fontFile?: Uint8Array,
+		fontName = "子集宋体",
+	): OfdFiles {
 		const files: OfdFiles = {
 			"OFD.xml": ofdXml(),
 			"Doc_0/Document.xml": documentXml(
@@ -410,8 +415,8 @@ describe("PDF：内嵌字体、兜底字体", () => {
 			),
 			"Doc_0/PublicRes.xml": resXml(
 				fontFile
-					? '<ofd:Fonts><ofd:Font ID="5" FontName="子集宋体"><ofd:FontFile>font.ttf</ofd:FontFile></ofd:Font></ofd:Fonts>'
-					: '<ofd:Fonts><ofd:Font ID="5" FontName="子集宋体"/></ofd:Fonts>',
+					? `<ofd:Fonts><ofd:Font ID="5" FontName="${fontName}"><ofd:FontFile>font.ttf</ofd:FontFile></ofd:Font></ofd:Fonts>`
+					: `<ofd:Fonts><ofd:Font ID="5" FontName="${fontName}"/></ofd:Fonts>`,
 			),
 			"Doc_0/Pages/Page_0/Content.xml": pageXml(pageContent),
 		};
@@ -671,6 +676,31 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		expect(contentOf(pdf.getPage(0))).toContain(`<${glyphHex(ren)}${glyphHex(lian)}> Tj`);
 	});
 
+	it("纯拉丁文字：按声明的字体选 PDF 标准字体（Courier / Helvetica / Times）", async () => {
+		const cases = [
+			["Courier New", "Courier"],
+			["Arial", "Helvetica"],
+			["Times New Roman", "Times-Roman"],
+		] as const;
+		for (const [declared, expected] of cases) {
+			const { pdf } = await convert(filesWithFont(plainText("ABC123"), undefined, declared));
+			const font = resourceOf(pdf.getPage(0), "Font", "F1");
+			const baseFont = font instanceof PDFDict ? String(font.get(PDFName.of("BaseFont"))) : "";
+			expect(baseFont).toBe(`/${expected}`);
+		}
+	});
+
+	it("纯拉丁文字：声明的是宋体时用内置宋体，和 HTML 里的字形保持一致", async () => {
+		// 发票里的发票代码、税号等数字就是这种：字体声明为宋体，文字全是拉丁字符。
+		// HTML 里这些数字跟着宋体显示；PDF 若改用 Times，看起来会不一样
+		const { pdf, warnings } = await convert(filesWithFont(plainText("0500017")));
+		expect(warnings.map((warning) => warning.message)).toEqual([
+			"字体「子集宋体」没有内嵌字体文件，改用兜底字体",
+		]);
+		const { type0 } = fontPartsOf(pdf.getPage(0));
+		expect(String(type0?.lookup(PDFName.of("BaseFont")))).toMatch(/NotoSerifCJK/);
+	});
+
 	it("兜底字体是字体集合（.ttc）：按 family 挑一个字面嵌进 PDF", async () => {
 		// 两个字体面：FaceAlpha 认识「人」，FaceBeta 认识「脸」
 		const alpha = buildTtf({
@@ -784,7 +814,10 @@ describe("PDF：内嵌字体、兜底字体", () => {
 				[0x42, 2],
 			]),
 		});
-		const { pdf, warnings } = await convert(filesWithFont(plainText("ABC", "4"), own));
+		// 关掉内置宋体，模拟「只有标准字体可换」的情况
+		const { pdf, warnings } = await convert(filesWithFont(plainText("ABC", "4"), own), {
+			builtinFont: false,
+		});
 		expect(warnings.map((warning) => warning.message)).toEqual([
 			"字体「子集宋体」里没有「C」字的字形，这段文字改用标准字体",
 		]);

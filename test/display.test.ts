@@ -423,6 +423,22 @@ describe("绘制指令：文字", () => {
 		doc.dispose();
 	});
 
+	it("竖排文字：只给 DeltaY 时横向不推进，逐字向下排列", async () => {
+		const { doc, list } = await build({
+			[PAGE_0]: pageXml(
+				`<ofd:TextObject ID="40" Boundary="6.6 32.8 4.11 17.2" Size="3.175"><ofd:TextCode X="0.25" Y="3.15" DeltaY="6.35 6.35">购买方</ofd:TextCode></ofd:TextObject>`,
+			),
+		});
+		// 发票里的竖排标签就是这样写的：只有 DeltaY，没有 DeltaX。
+		// 横向必须保持不动，否则三个字会排成斜线
+		expect(opOf<TextOp>(list, "40").chars).toEqual([
+			{ x: 0.25, y: 3.15, text: "购" },
+			{ x: 0.25, y: 9.5, text: "买" },
+			{ x: 0.25, y: 15.85, text: "方" },
+		]);
+		doc.dispose();
+	});
+
 	it("文字的描边宽度是对象空间的值，不随 CTM 换算", async () => {
 		const { doc, list } = await build({
 			[PAGE_0]: pageXml(

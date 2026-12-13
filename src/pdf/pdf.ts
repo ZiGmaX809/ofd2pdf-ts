@@ -30,7 +30,8 @@
  * PDF 必须把字体程序嵌进文件，不能像 SVG 那样「交给系统字体显示」。取字体的顺序：
  *   1. 文字对象引用的、文件内嵌的字体；
  *   2. 调用方给的兜底字体（fallbackFont）；
- *   3. 纯拉丁字符的文字用 PDF 标准字体。
+ *   3. 纯拉丁字符的文字用 PDF 标准字体：等宽 / 无衬线 / 衬线各选一款，
+ *      和 HTML 里按 font-family 找到的字体尽量接近；声明的是中文字体时随内置/兜底字体。
  * 三者都没有时这段文字写不进 PDF。这种情况会直接报错，而不是悄悄生成一份缺字的 PDF。
  * 内嵌字体嵌不进 PDF、或者它缺这段文字里的个别字时，这段文字同样改用第 2、3 项，并给出告警。
  *
@@ -149,19 +150,91 @@ const FLIP_Y: Matrix = { a: 1, b: 0, c: 0, d: -1, e: 0, f: 0 };
 /**
  * 一段文字的「字体来源」——决定它最终用哪个字体文件：
  *   - 文字对象自己引用的、文件里内嵌的字体：直接用那个字体资源对象作键；
- *   - 下面两个常量：调用方给的兜底字体、只含拉丁字符的 PDF 标准字体。
+ *   - 下面几个常量：调用方给的兜底字体、只含拉丁字符的 PDF 标准字体（三种）。
  */
-type FontKey = OfdFontResource | "fallback" | "latin";
+type FontKey = OfdFontResource | "fallback" | "latin-serif" | "latin-sans" | "latin-mono";
 
-/** 字体来源：调用方给的兜底字体 */
+/** 字体来源：调用方给的兜底字体（没给时是包里内置的宋体） */
 const FALLBACK: FontKey = "fallback";
 
-/** 字体来源：PDF 标准字体（只含拉丁字符） */
-const LATIN: FontKey = "latin";
+/** 字体来源：PDF 标准字体里带衬线的那款（Times Roman） */
+const LATIN_SERIF = "latin-serif";
+/** 字体来源：PDF 标准字体里不带衬线的那款（Helvetica） */
+const LATIN_SANS = "latin-sans";
+/** 字体来源：PDF 标准字体里的等宽那款（Courier） */
+const LATIN_MONO = "latin-mono";
+
+/** 三种 PDF 标准字体；写页面时按这个顺序检查有没有用到 */
+const LATIN_KEYS = [LATIN_SERIF, LATIN_SANS, LATIN_MONO] as const;
+type LatinKey = (typeof LATIN_KEYS)[number];
 
 /** 这个字体来源是不是「文件里内嵌的字体」 */
 function isOwnFont(key: FontKey): key is OfdFontResource {
-	return key !== FALLBACK && key !== LATIN;
+	// 内嵌字体用资源对象作键，另外几个来源都是字符串常量
+	return typeof key !== "string";
+}
+
+/**
+ * 纯拉丁文字用哪种 PDF 标准字体——尽量贴近 HTML 里看到的字形：
+ *   - 声明等宽字体（Courier New、Consolas…）→ Courier（等宽，字形也接近 Courier New）
+ *   - 声明无衬线字体（Arial、黑体、雅黑…）→ Helvetica（Helvetica 与 Arial 宽度、字形接近）
+ *   - 声明拉丁衬线字体（Times New Roman、Georgia…）→ Times Roman
+ *   - 声明的是中文字体（宋体、仿宋、楷体…）或没写字体 → undefined：
+ *     HTML 里这些英文数字跟着那个中文字体显示，PDF 也应使用内置/兜底字体，而不是换成 Times。
+ */
+function latinStandardKey(textOp: TextOp): LatinKey | undefined {
+	const resource = textOp.font;
+	if (!resource) {
+		return undefined;
+	}
+	const names = `${resource.fontName} ${resource.familyName ?? ""}`.toLowerCase();
+	if (
+		["courier", "consolas", "monaco", "monospace", "mono", "等宽"].some((hint) =>
+			names.includes(hint),
+		)
+	) {
+		return LATIN_MONO;
+	}
+	if (
+		[
+			"arial",
+			"helvetica",
+			"calibri",
+			"segoe",
+			"verdana",
+			"tahoma",
+			"gothic",
+			"din",
+			"sans",
+			"黑体",
+			"黑體",
+			"雅黑",
+			"等线",
+			"等線",
+			"苹方",
+			"pingfang",
+			"heiti",
+		].some((hint) => names.includes(hint))
+	) {
+		return LATIN_SANS;
+	}
+	if (
+		[
+			"times",
+			"serif",
+			"georgia",
+			"garamond",
+			"minion",
+			"cambria",
+			"roman",
+			"book",
+			"palatino",
+			"baskerville",
+		].some((hint) => names.includes(hint))
+	) {
+		return LATIN_SERIF;
+	}
+	return undefined;
 }
 
 /**
@@ -964,17 +1037,23 @@ class PdfConverter {
 
 	/**
 	 * 一段文字在内嵌字体用不了时的去处：调用方给了兜底字体就用它；
-	 * 没给的话，纯拉丁字符的文字还能用 PDF 标准字体；再不行就没有可用的字体（undefined）
+	 * 没给的话，纯拉丁字符的文字按声明的字体选一种 PDF 标准字体（见 latinStandardKey）；
+	 * 其余文字用包里内置的宋体（除非显式关掉）；再不行就没有可用的字体（undefined）。
 	 */
 	#fallbackKeyFor(textOp: TextOp): FontKey | undefined {
 		// 调用方给了兜底字体就用它
 		if (this.#options.fallbackFont !== undefined) {
 			return FALLBACK;
 		}
-		// 没给时：纯拉丁字符的文字用 PDF 标准字体（不必为几个字母嵌入整个中文字体）；
-		// 其余文字用包里内置的宋体（除非显式关掉）
 		if (textOp.chars.every((char) => isLatinText(char.text))) {
-			return LATIN;
+			// 纯拉丁文字：等宽 / 无衬线 / 衬线各用对应的 PDF 标准字体，和 HTML 里的字形接近，
+			// 也不必为几个字母嵌入整个中文字体
+			const standard = latinStandardKey(textOp);
+			if (standard) {
+				return standard;
+			}
+			// 声明的是中文字体：HTML 里英文数字跟着中文字体显示，PDF 也用内置/兜底字体
+			return this.#options.builtinFont !== false ? FALLBACK : LATIN_SERIF;
 		}
 		return this.#options.builtinFont !== false ? FALLBACK : undefined;
 	}
@@ -1111,8 +1190,10 @@ class PdfConverter {
 			this.#embedded.set(FALLBACK, fallback);
 			await fallback;
 		}
-		if (this.#texts.has(LATIN)) {
-			this.#embedded.set(LATIN, this.#embedLatinFont());
+		for (const key of LATIN_KEYS) {
+			if (this.#texts.has(key)) {
+				this.#embedded.set(key, this.#embedLatinFont(key));
+			}
 		}
 	}
 
@@ -1182,9 +1263,15 @@ class PdfConverter {
 		}
 	}
 
-	/** 嵌入 PDF 标准字体（Times Roman，只含拉丁字符） */
-	async #embedLatinFont(): Promise<TextFont> {
-		const font = await this.#pdf.embedFont(pdfLib.StandardFonts.TimesRoman);
+	/** 嵌入一种 PDF 标准字体（只含拉丁字符）。声明了哪种字体就选最接近的那一款，见 latinStandardKey */
+	async #embedLatinFont(key: LatinKey): Promise<TextFont> {
+		const face =
+			key === LATIN_SANS
+				? pdfLib.StandardFonts.Helvetica
+				: key === LATIN_MONO
+					? pdfLib.StandardFonts.Courier
+					: pdfLib.StandardFonts.TimesRoman;
+		const font = await this.#pdf.embedFont(face);
 		return {
 			font,
 			encode: (text) => ({

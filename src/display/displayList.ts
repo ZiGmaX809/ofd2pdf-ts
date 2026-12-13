@@ -672,7 +672,7 @@ function buildTextChars(unit: OfdTextObject): readonly TextChar[] {
 		const glyphs = Array.from(code.text);
 		const deltaX = code.deltaX;
 		const deltaY = code.deltaY;
-		// 偏移量不够时：横向沿用最后一个（完全没有就用字号），纵向按 0（字符排在同一行）
+		// 偏移量不够时沿用最后一个；连一个都没有时按下一条规则定步长
 		const lastDeltaX = deltaX?.[deltaX.length - 1] ?? unit.fontSize;
 		const lastDeltaY = deltaY?.[deltaY.length - 1] ?? 0;
 		for (let index = 0; index < glyphs.length; index += 1) {
@@ -680,9 +680,20 @@ function buildTextChars(unit: OfdTextObject): readonly TextChar[] {
 			if (glyph === undefined || glyph === "\r" || glyph === "\n") {
 				continue;
 			}
+			// 只给了一种偏移量时，另一个方向不推进：
+			//   - 竖排文字（只给 DeltaY）不能额外横向挪「一个字宽」，否则每个字都斜着错开；
+			//   - 横排文字（只给 DeltaX）同理不能纵向挪。
+			// 两种都没给时才按「一个字宽」横向排（中文正好一个字宽，是唯一能猜的情况）。
+			const stepX =
+				deltaX !== undefined
+					? (deltaX[index] ?? lastDeltaX)
+					: deltaY === undefined
+						? unit.fontSize
+						: 0;
+			const stepY = deltaY !== undefined ? (deltaY[index] ?? lastDeltaY) : 0;
 			chars.push({ x, y, text: glyph });
-			x += deltaX?.[index] ?? lastDeltaX;
-			y += deltaY?.[index] ?? lastDeltaY;
+			x += stepX;
+			y += stepY;
 		}
 	}
 	return chars;
