@@ -201,7 +201,7 @@ node demo/render-demo.mjs 某文件.ofd --font="/path/to/SourceHanSansSC-Regular
 
 - **签章**：解析签章结构、把印章画出来；**不做数字签名的密码学验证**，转换出的 PDF 里也不携带 OFD 的数字签名（两套签名体系不通用）。
 - **字体**：支持 TrueType 与 CFF 轮廓的 TTF / OTF，也支持 `.ttc` 字体集合（自动挑一个字体面）。
-- **图片**：PNG、JPEG 直接嵌入；BMP 自动转成 PNG；JBIG2 内置解码器（来自 pdf.js 的移植）；GIF / WebP / TIFF 不支持，会告警并跳过（SVG 输出里 GIF / WebP 交给浏览器显示）。
+- **图片**：PNG、JPEG 直接嵌入；BMP / GIF / JBIG2 自动转成 PNG——GIF 取首帧（支持透明色与交错扫描，动图在 SVG 输出里仍交给浏览器显示、动起来），JBIG2 是内置解码器（来自 pdf.js 的移植）；WebP / TIFF 不支持，会告警并跳过（SVG 输出里 WebP 交给浏览器显示）。
 - **PDF 文字层**：正常文字可以复制、搜索、提取；字体画不出来的字会以替换字符占位，并通过 PDF 的 `ActualText` 保留原字符，复制出来仍是正确的文字。
 - **加密的 ZIP 条目**：没有密码无法读取，会抛出 `OfdError`。
 - **浏览器打包**：HarfBuzz 裁剪引擎以单份 gzip 资源存放在 `assets/wasm/harfbuzz-subset.wasm.gz`，通过 `new URL("...", import.meta.url)` 按需加载，Vite / webpack 会自动复制进产物；如果打包配置不处理包内静态资源，裁剪会优雅降级为嵌入完整字体。
