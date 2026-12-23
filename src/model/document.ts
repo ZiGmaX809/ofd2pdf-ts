@@ -89,6 +89,11 @@ export interface OfdDocumentData {
 	 * 内嵌字体经常不带字符对照表，读取字体文件时要靠它把字体补完整（见 loadFont 与 parse/glyphMap.ts）
 	 */
 	readonly glyphMaps: ReadonlyMap<OfdFontResource, ReadonlyMap<number, number>>;
+	/**
+	 * 每个内嵌字体的「字形编号 → 渲染字符」对照，与 glyphMaps 同步生成。
+	 * 渲染带 CGTransform 的文字时用它把 Glyphs 列表还原成能精确命中 cmap 的字符序列。
+	 */
+	readonly glyphChars: ReadonlyMap<OfdFontResource, ReadonlyMap<number, string>>;
 	/** 文档里的嵌套 OFD 印章文档（解析过程中逐步加入，随本文档一起释放） */
 	readonly nestedDocuments: OfdDocument[];
 }
@@ -321,6 +326,14 @@ export class OfdDocument {
 			}
 		}
 		return undefined;
+	}
+
+	/**
+	 * 取某个内嵌字体的「字形编号 → 渲染字符」对照表（来自全文档的 CGTransform）。
+	 * 用于在绘制指令层按 CGTransform 指定的字形编号精确渲染。
+	 */
+	glyphCharsOf(font: OfdFontResource): ReadonlyMap<number, string> | undefined {
+		return this.#data.glyphChars.get(font);
 	}
 
 	/**

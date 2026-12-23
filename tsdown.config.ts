@@ -22,33 +22,54 @@ const hasBundledFont =
 /**
  * 构建配置。
  *
- * 产物有两个入口（同时发布压缩后的 ESM 与 CommonJS，不含 sourcemap）：
- *   - src/index.ts → dist/index.{js,cjs}  解析 + SVG 渲染 + 文本提取 + 签章信息
- *   - src/pdf.ts   → dist/pdf.{js,cjs}    OFD → PDF 转换（用到 pdf-lib，体量较大，单独成入口）
+ * 产物分为两部分：
+ *   1. 主构建（ESM + CJS + 类型声明）：
+ *      - src/index.ts → dist/index.{js,cjs}  解析 + SVG 渲染 + 文本提取 + 签章信息（本身不含任何 node:* 引用）
+ *      - src/pdf.ts   → dist/pdf.{js,cjs}    Node / 默认入口的 OFD → PDF 转换
+ *   2. 浏览器专用 PDF 入口（ESM，对应 package.json exports["./pdf"].browser）：
+ *      - src/pdf.ts   → dist/pdf.browser.js  通过 __OFD_BROWSER__ = true 彻底消除 node:* 动态导入，
+ *                                            避免 Vite / Rolldown 等打包器报 browser compatibility 警告
  *
  * 运行时依赖（jszip、pdf-lib 等）一律 external，交给使用方的打包器处理，
  * 这样在浏览器和 Node 下行为一致，也不会重复打包。
  */
-export default defineConfig({
-	entry: ["src/index.ts", "src/pdf.ts"],
-	format: ["esm", "cjs"],
-	platform: "neutral",
-	// Node 内建模块（node:fs/promises、node:path、node:zlib）只在运行时按环境动态 import。
-	// 构建时平台是 neutral，不去解析它们；浏览器里这些分支不会执行，打包器会忽略
-	deps: { neverBundle: [/^node:/] },
-	define: {
-		__OFD_BUNDLED_FONT__: JSON.stringify(hasBundledFont),
+export default defineConfig([
+	{
+		entry: ["src/index.ts", "src/pdf.ts"],
+		format: ["esm", "cjs"],
+		platform: "neutral",
+		// Node 内建模块（node:fs/promises、node:path、node:zlib）只在 Node 分支动态 import
+		deps: { neverBundle: [/^node:/] },
+		define: {
+			__OFD_BUNDLED_FONT__: JSON.stringify(hasBundledFont),
+			__OFD_BROWSER__: "false",
+		},
+		minify: true,
+		// 类型声明沿用默认的 tsgo 生成器。TypeScript 7.0 会提示「7.1 起换实现」，
+		// 升级到 7.1（目前只有 beta）之前这条提示无法消除，不影响产物
+		dts: true,
+		// 只屏蔽上面那条已知的工具链弃用提示；升级到 TypeScript 7.1 后删掉这行
+		suppressWarnings: [/tsgo.*deprecated/i],
+		// 同时发布 ESM 与精简版 CommonJS，兼容 CJS + TypeScript(node16) 项目
+		checks: { legacyCjs: false },
+		sourcemap: false,
+		clean: true,
+		// 公共块单独抽出，避免 index 与 pdf 两个产物各带一份解析层代码
+		unbundle: false,
 	},
-	minify: true,
-	// 类型声明沿用默认的 tsgo 生成器。TypeScript 7.0 会提示「7.1 起换实现」，
-	// 升级到 7.1（目前只有 beta）之前这条提示无法消除，不影响产物
-	dts: true,
-	// 只屏蔽上面那条已知的工具链弃用提示；升级到 TypeScript 7.1 后删掉这行
-	suppressWarnings: [/tsgo.*deprecated/i],
-	// 同时发布 ESM 与精简版 CommonJS，兼容 CJS + TypeScript(node16) 项目
-	checks: { legacyCjs: false },
-	sourcemap: false,
-	clean: true,
-	// 公共块单独抽出，避免 index 与 pdf 两个产物各带一份解析层代码
-	unbundle: false,
-});
+	{
+		entry: { "pdf.browser": "src/pdf.ts" },
+		format: ["esm"],
+		platform: "browser",
+		define: {
+			__OFD_BUNDLED_FONT__: JSON.stringify(hasBundledFont),
+			__OFD_BROWSER__: "true",
+		},
+		minify: true,
+		// 共用主构建生成的 dist/pdf.d.ts
+		dts: false,
+		sourcemap: false,
+		clean: false,
+		unbundle: false,
+	},
+]);

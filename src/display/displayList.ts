@@ -657,19 +657,88 @@ function emitPath(unit: OfdPathObject, frame: Frame, out: DrawOp[]): void {
 }
 
 /**
+ * 结合内嵌字体的 CGTransform，把单个 TextCode 展开为要绘制的字符序列。
+ *
+ * 当文字对象引用的内嵌字体有 CGTransform 时，OFD 规范规定应按 CGTransform 里的字形编号（Glyphs）
+ * 绘制，且 DeltaX / DeltaY 也是按字形序号推进的。这里通过文档汇总好的「字形编号 → 渲染字符」表
+ * 把 Glyphs 转成能精确命中修复后 cmap 的字符序列；没有内嵌字体或没有 CGTransform 时直接用原文。
+ */
+function expandCodeGlyphs(
+	text: string,
+	glyphTransforms: readonly {
+		readonly codePosition: number;
+		readonly codeCount: number;
+		readonly glyphs: readonly number[];
+	}[],
+	gidToChar: ReadonlyMap<number, string> | undefined,
+): string[] {
+	const chars = Array.from(text);
+	if (!gidToChar || glyphTransforms.length === 0) {
+		return chars;
+	}
+
+	const mapGlyphs = (glyphs: readonly number[], fallbackChars: readonly string[]): string[] =>
+		glyphs.map((gid, index) => gidToChar.get(gid) ?? fallbackChars[index] ?? "");
+
+	// 常见情况：单个从 0 开始的 CGTransform 覆盖整段文字
+	// 包括 TextCode 少字符（如 "合" 对 [2622, 3]）或 TextCode 多插入空格（如 28 字符含 1 空格对 27 个字形）
+	if (glyphTransforms.length === 1) {
+		const transform = glyphTransforms[0];
+		if (transform && transform.codePosition === 0 && transform.glyphs.length > 0) {
+			if (chars.length <= transform.codeCount) {
+				return mapGlyphs(transform.glyphs, chars);
+			}
+			const nonSpace = chars.filter((ch) => ch.trim().length > 0);
+			if (nonSpace.length === transform.glyphs.length) {
+				return mapGlyphs(transform.glyphs, nonSpace);
+			}
+		}
+	}
+
+	// 一般情况：按 codePosition 顺序用 Glyphs 替换对应字符区间
+	const sorted = [...glyphTransforms].sort((a, b) => a.codePosition - b.codePosition);
+	const result: string[] = [];
+	let cursor = 0;
+	for (const transform of sorted) {
+		const start = Math.max(cursor, transform.codePosition);
+		while (cursor < start && cursor < chars.length) {
+			const ch = chars[cursor];
+			if (ch !== undefined) {
+				result.push(ch);
+			}
+			cursor += 1;
+		}
+		const replaced = chars.slice(start, start + transform.codeCount);
+		result.push(...mapGlyphs(transform.glyphs, replaced));
+		cursor = Math.max(cursor, transform.codePosition + transform.codeCount);
+	}
+	while (cursor < chars.length) {
+		const ch = chars[cursor];
+		if (ch !== undefined) {
+			result.push(ch);
+		}
+		cursor += 1;
+	}
+	return result;
+}
+
+/**
  * 把文字对象拆成逐字的位置。
  *
  * OFD 给出的是每个字符相对前一个字符的偏移量（DeltaX / DeltaY），所以要从第一个字符出发累加。
  * 偏移量的条数应当等于「字符数 - 1」。如果不够，就沿用最后一个偏移量；完全没有时按「一个字宽」处理
  * （字号乘 1——中文正好是一个字宽，英文会偏宽，但总比所有字符叠在一起强）。
  */
-function buildTextChars(unit: OfdTextObject): readonly TextChar[] {
+function buildTextChars(
+	unit: OfdTextObject,
+	gidToChar: ReadonlyMap<number, string> | undefined,
+): readonly TextChar[] {
 	const chars: TextChar[] = [];
 	for (const code of unit.textCodes) {
 		let x = code.x ?? 0;
 		let y = code.y ?? 0;
-		// 按码点拆分字符，避免把表情、生僻字这类代理对拆成两半
-		const glyphs = Array.from(code.text);
+		// 按码点（或内嵌字体的 CGTransform 字形序列）展开
+		const glyphs = expandCodeGlyphs(code.text, code.glyphTransforms, gidToChar);
 		const deltaX = code.deltaX;
 		const deltaY = code.deltaY;
 		// 偏移量不够时沿用最后一个；连一个都没有时按下一条规则定步长
@@ -700,7 +769,11 @@ function buildTextChars(unit: OfdTextObject): readonly TextChar[] {
 }
 
 function emitText(unit: OfdTextObject, frame: Frame, out: DrawOp[]): void {
-	const chars = buildTextChars(unit);
+	// 字体：页面、模板页、注释里的图元已经登记过资源链；复合图元和图案里的没有，直接按 ID 查当前资源链
+	const font = frame.doc.fontOf(unit) ?? frame.resources.font(unit.fontId);
+	// 仅对携带内嵌字体文件的字体启用 CGTransform 字形展开（系统字体的 GID 与原内嵌字体无关）
+	const gidToChar = font && font.files.length > 0 ? frame.doc.glyphCharsOf(font) : undefined;
+	const chars = buildTextChars(unit, gidToChar);
 	if (chars.length === 0) {
 		return;
 	}
@@ -724,8 +797,6 @@ function emitText(unit: OfdTextObject, frame: Frame, out: DrawOp[]): void {
 	if (!fillPaint && !strokePaint) {
 		return;
 	}
-	// 字体：页面、模板页、注释里的图元已经登记过资源链；复合图元和图案里的没有，直接按 ID 查当前资源链
-	const font = frame.doc.fontOf(unit) ?? frame.resources.font(unit.fontId);
 	const fontSize = Number.isFinite(unit.fontSize) && unit.fontSize > 0 ? unit.fontSize : 1;
 	out.push(
 		compact({

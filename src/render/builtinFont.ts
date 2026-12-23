@@ -34,6 +34,12 @@ import { sniffFontFile } from "./fonts";
  */
 declare const __OFD_BUNDLED_FONT__: boolean | undefined;
 
+/**
+ * 构建期常量：当前是否为纯浏览器构建产物（dist/pdf.browser.js）。
+ * 为 true 时，所有 `node:*` 动态导入与系统字体路径探测分支会被死代码消除。
+ */
+declare const __OFD_BROWSER__: boolean | undefined;
+
 /** 内置字体在告警、PDF 字体名里显示的默认名字 */
 export const BUILTIN_FONT_FAMILY = "内置宋体";
 
@@ -91,18 +97,20 @@ function normalizeFontFace(family: string, raw: Uint8Array): { family: string; d
 async function loadFontFromLocation(
 	location: string | URL,
 ): Promise<{ family: string; data: Uint8Array }> {
-	if (typeof location === "string") {
-		const isHttp = /^https?:\/\//i.test(location);
-		const isFileUrl = /^file:\/\//i.test(location);
-		if (!isHttp && (isFileUrl || isNodeRuntime())) {
+	if (typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) {
+		if (typeof location === "string") {
+			const isHttp = /^https?:\/\//i.test(location);
+			const isFileUrl = /^file:\/\//i.test(location);
+			if (!isHttp && (isFileUrl || isNodeRuntime())) {
+				const { readFile } = await import("node:fs/promises");
+				const raw = new Uint8Array(await readFile(isFileUrl ? new URL(location) : location));
+				return normalizeFontFace(BUILTIN_FONT_FAMILY, raw);
+			}
+		} else if (location.protocol === "file:") {
 			const { readFile } = await import("node:fs/promises");
-			const raw = new Uint8Array(await readFile(isFileUrl ? new URL(location) : location));
+			const raw = new Uint8Array(await readFile(location));
 			return normalizeFontFace(BUILTIN_FONT_FAMILY, raw);
 		}
-	} else if (location.protocol === "file:") {
-		const { readFile } = await import("node:fs/promises");
-		const raw = new Uint8Array(await readFile(location));
-		return normalizeFontFace(BUILTIN_FONT_FAMILY, raw);
 	}
 	const response = await fetch(location);
 	if (!response.ok) {
@@ -119,7 +127,7 @@ async function tryLoadBundledFont(): Promise<{ family: string; data: Uint8Array 
 		return undefined;
 	}
 	// CommonJS 产物：__dirname 指向 dist 目录
-	if (typeof __dirname === "string") {
+	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && typeof __dirname === "string") {
 		const { readFile } = await import("node:fs/promises");
 		const { join } = await import("node:path");
 		for (const relative of [
@@ -137,7 +145,7 @@ async function tryLoadBundledFont(): Promise<{ family: string; data: Uint8Array 
 	}
 	// 写成字面量：当发布包包含 assets/fonts 时，Vite / webpack 会静态分析并自动复制该字体
 	const distUrl = new URL("../assets/fonts/NotoSerifSC-Builtin.otf", import.meta.url);
-	if (distUrl.protocol === "file:") {
+	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && distUrl.protocol === "file:") {
 		const { readFile } = await import("node:fs/promises");
 		const devUrl = new URL(
 			["..", "..", "assets", "fonts", "NotoSerifSC-Builtin.otf"].join("/"),
@@ -221,7 +229,7 @@ function systemFontCandidates(): SystemFontCandidate[] {
 
 /** 在 Node 环境下自动探测系统已安装的中文字体 */
 async function tryLoadSystemFont(): Promise<{ family: string; data: Uint8Array } | undefined> {
-	if (!isNodeRuntime()) {
+	if ((typeof __OFD_BROWSER__ === "boolean" && __OFD_BROWSER__) || !isNodeRuntime()) {
 		return undefined;
 	}
 	const { readFile } = await import("node:fs/promises");

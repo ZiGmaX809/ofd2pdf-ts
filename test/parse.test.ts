@@ -575,6 +575,64 @@ describe("解析：资源", () => {
 		doc.dispose();
 	});
 
+	it("同一资源文件含多个同名容器（Fonts / MultiMedias）时全部收集", async () => {
+		const doc = await parseOfd(
+			await buildOfd({
+				...singlePageFiles(
+					'<ofd:Fonts><ofd:Font ID="6" FontName="KaiTi"><ofd:FontFile>a.ttf</ofd:FontFile></ofd:Font></ofd:Fonts>' +
+						'<ofd:Fonts><ofd:Font ID="104" FontName="Courier New"/><ofd:Font ID="106" FontName="simsun"/></ofd:Fonts>' +
+						'<ofd:MultiMedias><ofd:MultiMedia ID="76" Type="Image"><ofd:MediaFile>a.jpg</ofd:MediaFile></ofd:MultiMedia></ofd:MultiMedias>' +
+						'<ofd:MultiMedias><ofd:MultiMedia ID="103" Type="Image" Format="PNG"><ofd:MediaFile>qr.png</ofd:MediaFile></ofd:MultiMedia></ofd:MultiMedias>',
+					"",
+				),
+				"Doc_0/Res/a.ttf": buildTtf({ glyphCount: 6 }),
+				"Doc_0/Res/a.jpg": new Uint8Array([0xff, 0xd8, 0xff]),
+				"Doc_0/Res/qr.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+			}),
+		);
+		const res = doc.pages[0]?.resources;
+		expect(res?.font("6")?.fontName).toBe("KaiTi");
+		expect(res?.font("104")?.fontName).toBe("Courier New");
+		expect(res?.font("106")?.fontName).toBe("simsun");
+		expect(res?.media("76")?.file?.name).toBe("Doc_0/Res/a.jpg");
+		expect(res?.media("103")?.file?.name).toBe("Doc_0/Res/qr.png");
+		doc.dispose();
+	});
+
+	it("CGTransform 遇到 TextCode 多空格或空格倒序时：不污染 cmap 且按字形序列还原", async () => {
+		const doc = await parseOfd(
+			await buildOfd({
+				...singlePageFiles(
+					FONT_RES,
+					// 正常 1:1：人=4, 脸=5, 检=6
+					'<ofd:TextObject ID="40" Boundary="0 0 50 10" Font="5" Size="10">' +
+						'<ofd:CGTransform CodePosition="0" CodeCount="3" GlyphCount="3"><ofd:Glyphs>4 5 6</ofd:Glyphs></ofd:CGTransform>' +
+						'<ofd:TextCode X="0" Y="8" DeltaX="10 10">人脸检</ofd:TextCode></ofd:TextObject>' +
+						// TextCode 多塞了一个空格（4 字符 vs 3 字形）
+						'<ofd:TextObject ID="41" Boundary="0 12 50 10" Font="5" Size="10">' +
+						'<ofd:CGTransform CodePosition="0" CodeCount="3" GlyphCount="3"><ofd:Glyphs>4 5 6</ofd:Glyphs></ofd:CGTransform>' +
+						'<ofd:TextCode X="0" Y="8" DeltaX="10 10 30">人 脸检</ofd:TextCode></ofd:TextObject>' +
+						// TextCode 与 Glyphs 空格顺序颠倒（"检 " 对 [3, 6]）
+						'<ofd:TextObject ID="42" Boundary="0 24 50 10" Font="5" Size="10">' +
+						'<ofd:CGTransform CodePosition="0" CodeCount="2" GlyphCount="2"><ofd:Glyphs>3 6</ofd:Glyphs></ofd:CGTransform>' +
+						'<ofd:TextCode X="0" Y="8" DeltaX="6">检 </ofd:TextCode></ofd:TextObject>',
+				),
+				"Doc_0/Res/a.ttf": buildTtf({ glyphCount: 7 }),
+			}),
+		);
+		const font = await openFont(doc);
+		expect(font.glyphForCodePoint(REN).id).toBe(4);
+		expect(font.glyphForCodePoint(LIAN).id).toBe(5);
+		expect(font.glyphForCodePoint(JIAN).id).toBe(6);
+		// 空格通过残余唯一配对绑定到 3 号字形，不覆盖「检」
+		expect(font.glyphForCodePoint(0x20).id).toBe(3);
+
+		const resFont = doc.pages[0]?.resources.font("5");
+		expect(resFont ? doc.glyphCharsOf(resFont)?.get(3) : undefined).toBe(" ");
+		expect(resFont ? doc.glyphCharsOf(resFont)?.get(6) : undefined).toBe("检");
+		doc.dispose();
+	});
+
 	it("字体文件本来就完整、文档也没写字形变换表时：原样返回，不改动", async () => {
 		const original = buildTtf({
 			extras: ["post", "name", "OS/2"],

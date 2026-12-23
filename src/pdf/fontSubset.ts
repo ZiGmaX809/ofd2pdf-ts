@@ -23,6 +23,13 @@
  * 实例在整个进程里只创建一次，之后反复使用。
  */
 
+/**
+ * 构建期常量：当前是否为纯浏览器构建产物（dist/pdf.browser.js）。
+ * 为 true 时，所有 `node:*` 动态导入分支会被打包器死代码消除，避免 Vite / Rolldown 等
+ * 浏览器打包器报 `Module "node:*" has been externalized for browser compatibility` 警告。
+ */
+declare const __OFD_BROWSER__: boolean | undefined;
+
 /** 判断一段字节是否是 gzip 压缩数据（前两字节魔数 1F 8B） */
 function isGzipBytes(bytes: Uint8Array): boolean {
 	return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
@@ -68,21 +75,24 @@ async function ensureRawWasm(
 	if (!isGzipBytes(bytes)) {
 		return new Uint8Array(bytes);
 	}
-	if (preferNodeZlib) {
+	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && preferNodeZlib) {
 		const { gunzipSync } = await import("node:zlib");
 		return new Uint8Array(gunzipSync(bytes));
 	}
 	if (typeof DecompressionStream === "function") {
 		return gunzipWithStream(bytes);
 	}
-	const { gunzipSync } = await import("node:zlib");
-	return new Uint8Array(gunzipSync(bytes));
+	if (typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) {
+		const { gunzipSync } = await import("node:zlib");
+		return new Uint8Array(gunzipSync(bytes));
+	}
+	throw new Error("当前运行环境不支持 DecompressionStream，无法解压 HarfBuzz 裁剪引擎");
 }
 
 /** 读取并解压 HarfBuzz 裁剪引擎的 wasm 二进制 */
 async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
 	// CommonJS 产物：没有 import.meta.url，用 __dirname 定位（dist/pdf.cjs → ../assets/wasm/…）
-	if (typeof __dirname === "string") {
+	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && typeof __dirname === "string") {
 		const { readFile } = await import("node:fs/promises");
 		const { join } = await import("node:path");
 		for (const relative of [
@@ -101,7 +111,7 @@ async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
 	// 字面量写成发布包的相对路径（dist/pdf.js → ../assets/wasm/…），
 	// 让浏览器打包器（Vite、webpack）能够静态分析并自动把该资源复制进构建产物
 	const distUrl = new URL("../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url);
-	if (distUrl.protocol === "file:") {
+	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && distUrl.protocol === "file:") {
 		const { readFile } = await import("node:fs/promises");
 		// 开发 / 测试直接跑 src/pdf/fontSubset.ts 时，资源在上两级目录；
 		// 动态拼接路径字符串，避免打包器把它当成静态资源去解析

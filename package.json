@@ -36,6 +36,10 @@
 			}
 		},
 		"./pdf": {
+			"browser": {
+				"types": "./dist/pdf.d.ts",
+				"default": "./dist/pdf.browser.js"
+			},
 			"import": {
 				"types": "./dist/pdf.d.ts",
 				"default": "./dist/pdf.js"

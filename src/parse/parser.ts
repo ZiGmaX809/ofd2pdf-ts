@@ -427,8 +427,8 @@ async function assemble(
 	ctx.resourceUse.flush(warnings);
 
 	// 内嵌字体常常不带字符对照表，对照关系散落在各个文字对象的字形变换表里。
-	// 这里按字体汇总成一张表，读取字体文件时用它把字体补完整（见 glyphMap.ts）
-	const glyphMaps = collectGlyphMaps(unitChains);
+	// 这里按字体汇总成双向表：glyphMaps 用于补全字体 cmap，glyphChars 用于渲染时按字形编号精确取字（见 glyphMap.ts）
+	const { glyphMaps, glyphChars } = collectGlyphMaps(unitChains);
 
 	return new OfdDocument({
 		pkg,
@@ -451,6 +451,7 @@ async function assemble(
 		objectsById,
 		resourceChains,
 		glyphMaps,
+		glyphChars,
 		nestedDocuments,
 	});
 }

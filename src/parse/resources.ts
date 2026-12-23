@@ -311,29 +311,28 @@ export function parseResourceBag(
 	const colorSpaces = new Map<string, OfdColorSpaceResource>();
 	const composites = new Map<string, OfdCompositeResource>();
 
-	// 每类资源的容器元素都是可选的，没有就跳过
+	// 每类资源的容器元素都是可选的，且规范允许同一资源文件里出现多个同名容器
+	// （例如模板底图与套打数据各自追加了一组 <ofd:Fonts> 或 <ofd:MultiMedias>）
 	const collect = <T extends { id: string }>(
 		containerName: string,
 		itemName: string,
 		target: Map<string, T>,
 		parse: (el: XmlElement) => T | undefined,
 	): void => {
-		const container = root.child(containerName);
-		if (!container) {
-			return;
-		}
-		for (const item of container.all(itemName)) {
-			const parsed = parse(item);
-			if (parsed) {
-				// ID 重复时保留先出现的那个，保证结果稳定
-				if (!target.has(parsed.id)) {
-					target.set(parsed.id, parsed);
-				} else {
-					ctx.warnings.add(
-						OfdWarningCode.NonStandard,
-						`资源文件里的 ID「${parsed.id}」重复出现，只保留了第一个`,
-						{ path: sourcePath },
-					);
+		for (const container of root.all(containerName)) {
+			for (const item of container.all(itemName)) {
+				const parsed = parse(item);
+				if (parsed) {
+					// ID 重复时保留先出现的那个，保证结果稳定
+					if (!target.has(parsed.id)) {
+						target.set(parsed.id, parsed);
+					} else {
+						ctx.warnings.add(
+							OfdWarningCode.NonStandard,
+							`资源文件里的 ID「${parsed.id}」重复出现，只保留了第一个`,
+							{ path: sourcePath },
+						);
+					}
 				}
 			}
 		}
