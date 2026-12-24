@@ -48,7 +48,7 @@ const NODE_BUILTIN = /\b(?:from\s*|import\s*\(\s*|require\s*\(\s*)(["'`])(node:[
  * @returns {string[]} 形如 node:fs/promises 的模块名
  */
 function nodeBuiltinsOf(code) {
-	return [...new Set([...code.matchAll(NODE_BUILTIN)].map((match) => match[2]))];
+	return [...new Set([...code.matchAll(NODE_BUILTIN)].map((match) => match[2] ?? ""))];
 }
 
 /**
@@ -78,9 +78,10 @@ function publishedPaths() {
  * @returns {string[]} 写死的相对路径，按出现顺序
  */
 function assetPathsOf(code) {
+	// 第 2 个捕获组就是路径本身（引号不算在内）
 	return [...code.matchAll(STATIC_URL)]
-		.map((match) => match[2])
-		.filter((literal) => typeof literal === "string" && literal.startsWith("."));
+		.map((match) => match[2] ?? "")
+		.filter((literal) => literal.startsWith("."));
 }
 
 /**

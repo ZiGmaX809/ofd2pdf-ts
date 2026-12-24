@@ -132,14 +132,17 @@ function assembleFont(version: number, tables: ReadonlyMap<string, Uint8Array>):
 	return bytes;
 }
 
-/** 表目录里某张表的记录：这张表在文件里的起始偏移与长度 */
-interface TableEntry {
+/**
+ * 表目录里某张表的记录：这张表在文件里的起始偏移与长度。
+ * 用例想直接改动某张表里的几个字节（模拟字体文件写得不对）时，先用它找到表的位置
+ */
+export interface TableEntry {
 	readonly offset: number;
 	readonly length: number;
 }
 
 /** 在表目录里找某张表的记录；表目录里没有这张表时返回 undefined */
-function tableEntryOf(font: Uint8Array, tag: string): TableEntry | undefined {
+export function tableEntryOf(font: Uint8Array, tag: string): TableEntry | undefined {
 	const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
 	const count = view.getUint16(4, false);
 	for (let index = 0; index < count; index += 1) {
@@ -152,19 +155,20 @@ function tableEntryOf(font: Uint8Array, tag: string): TableEntry | undefined {
 }
 
 /**
- * 某张表在字体文件里的起始偏移（表目录里那条记录写的值）；表目录里没有这张表时返回 undefined。
- * 用例想直接改动某张表里的几个字节（模拟字体文件写得不对）时，先用它找到表的位置
+ * 把夹具字体 name 表里某条记录的名字编号改成另一个值（直接改字体文件里的字节）。
+ * 夹具的第 0 条记录是 PostScript 名（编号 6）：把它改成规范里没有定义的 250，就是「没有 PostScript 名」的字体
+ *
+ * @param nameId 新的名字编号
+ * @param index 第几条记录，默认 0
  */
-export function tableOffsetOf(font: Uint8Array, tag: string): number | undefined {
-	return tableEntryOf(font, tag)?.offset;
-}
-
-/**
- * 某张表的长度（表目录里那条记录写的值）；表目录里没有这张表时返回 undefined。
- * 和 tableOffsetOf 配合，就能算出一张表在文件里的范围
- */
-export function tableLengthOf(font: Uint8Array, tag: string): number | undefined {
-	return tableEntryOf(font, tag)?.length;
+export function renameNameRecord(font: Uint8Array, nameId: number, index = 0): void {
+	const entry = tableEntryOf(font, "name");
+	if (!entry) {
+		throw new Error("夹具字体里应当有 name 表");
+	}
+	// 表头 6 个字节，之后每条记录 12 个字节；名字编号是记录里的第 4 个字段
+	const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
+	view.setUint16(entry.offset + 6 + index * 12 + 6, nameId, false);
 }
 
 // ---------------------------------------------------------------------------

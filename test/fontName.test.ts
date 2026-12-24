@@ -12,32 +12,37 @@ import {
 	buildCff,
 	buildTtf,
 	type NameRecordIds,
-	tableLengthOf,
-	tableOffsetOf,
+	renameNameRecord,
+	tableEntryOf,
 } from "./helpers/fontBuilder";
 
 /** 只缺 name 表之外什么都齐的字体：各条 name 记录按 ids 登记 */
 const fontWithNames = (fontName: string, ids: NameRecordIds = {}) =>
 	buildTtf({ extras: ["post", "name", "OS/2"], fontName, nameIds: ids });
 
-/** 夹具字体的 name 表：返回它在文件里的起始位置和一个可以直接改字节的视图。找不到时说明夹具拼错了 */
-function nameTableOf(font: Uint8Array): { at: number; view: DataView } {
-	const at = tableOffsetOf(font, "name");
-	if (at === undefined) {
+/**
+ * 夹具字体的 name 表：它在文件里的起始位置、长度，和一个可以直接改字节的视图。
+ * 找不到时说明夹具拼错了
+ */
+function nameTableOf(font: Uint8Array): { at: number; length: number; view: DataView } {
+	const entry = tableEntryOf(font, "name");
+	if (!entry) {
 		throw new Error("夹具字体里应当有 name 表");
 	}
-	return { at, view: new DataView(font.buffer, font.byteOffset, font.byteLength) };
+	return {
+		at: entry.offset,
+		length: entry.length,
+		view: new DataView(font.buffer, font.byteOffset, font.byteLength),
+	};
 }
 
 /** name 表里某条记录的起始位置：表头 6 个字节，之后每条记录 12 个字节 */
 const nameRecordAt = (nameAt: number, index: number): number => nameAt + 6 + index * 12;
 
-/** 把夹具字体 name 表里的第 0 条记录（PostScript 名）的名字编号改成规范里没有定义的 250 */
+/** 一份 name 表齐全、但 PostScript 名那条记录被抹掉的字体 */
 function withoutPostscriptNameRecord(): Uint8Array {
 	const font = fontWithNames("TestFont");
-	// 名字编号是记录里的第 4 个字段
-	const { at, view } = nameTableOf(font);
-	view.setUint16(nameRecordAt(at, 0) + 6, 250, false);
+	renameNameRecord(font, 250);
 	return font;
 }
 
@@ -94,9 +99,8 @@ describe("fontPostscriptName", () => {
 		const font = fontWithNames("TestFont");
 		// 夹具的三条记录依次是 PostScript 名（6）、完整名称（4）、字体家族名（1）。把前两条的名字编号对调，
 		// PostScript 名就排到了第二条
-		const { at, view } = nameTableOf(font);
-		view.setUint16(nameRecordAt(at, 0) + 6, 4, false);
-		view.setUint16(nameRecordAt(at, 1) + 6, 6, false);
+		renameNameRecord(font, 4, 0);
+		renameNameRecord(font, 6, 1);
 		expect(fontPostscriptName(font)).toBe("TestFont");
 	});
 
@@ -111,11 +115,7 @@ describe("fontPostscriptName", () => {
 
 	it("记录的内容不在 name 表里（偏移指到了后面的别的表）：不读这条记录，返回 undefined", () => {
 		const font = fontWithNames("TestFont");
-		const { at, view } = nameTableOf(font);
-		const length = tableLengthOf(font, "name");
-		if (length === undefined) {
-			throw new Error("夹具字体里应当有 name 表");
-		}
+		const { at, length, view } = nameTableOf(font);
 		// 记录里的偏移是相对「字符串区起点」的。把第 0 条记录（PostScript 名）的偏移改大，
 		// 让它的内容正好从 name 表的末尾开始——落在文件里面（后面是 post 表），但已经不是这条记录自己的内容。
 		// 按规范，名字字符串只能放在本张表的字符串区里；指到别处说明这张表写坏了，不能把别处的字节当成名字

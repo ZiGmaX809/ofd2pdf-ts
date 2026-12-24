@@ -27,15 +27,12 @@
  * 构建期常量：当前是否为纯浏览器构建产物（dist/pdf.browser.js）。
  * 为 true 时，所有 `node:*` 动态导入分支会被打包器死代码消除，避免 Vite / Rolldown 等
  * 浏览器打包器报 `Module "node:*" has been externalized for browser compatibility` 警告。
+ *
+ * 直接跑源码时（测试、开发时从 src 导入）它没有定义，所以要配合 typeof 读，不能直接读。
+ * 两种构建都会给它赋值，因此「typeof __OFD_BROWSER__ 不是 boolean」就等于「现在跑的不是构建产物」
+ * （见 loadWasmBytes 里只在源码布局下才用到的资源路径）。
  */
 declare const __OFD_BROWSER__: boolean | undefined;
-
-/**
- * 构建期常量：当前是不是「打包后的产物」（dist/ 下的文件）。
- * 直接跑源码时（测试、开发时从 src 导入）它没有定义，所以判断时要配合 typeof，不能直接读。
- * 用途见 loadWasmBytes：把只在源码目录布局下才用得到的资源路径从产物里去掉。
- */
-declare const __OFD_BUILT__: boolean | undefined;
 
 /** 判断一段字节是否是 gzip 压缩数据（前两字节魔数 1F 8B） */
 function isGzipBytes(bytes: Uint8Array): boolean {
@@ -98,14 +95,24 @@ async function ensureRawWasm(
 
 /** 读取并解压 HarfBuzz 裁剪引擎的 wasm 二进制 */
 async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
-	// CommonJS 产物：没有 import.meta.url，用 __dirname 定位（dist/pdf.cjs → ../assets/wasm/…）
-	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && typeof __dirname === "string") {
+	// 引擎在两种位置之一：发布包里是 dist/ 的旁边（dist/pdf.js → ../assets/wasm/…），
+	// 直接跑源码时是本文件的上两级（src/pdf/fontSubset.ts → ../../assets/wasm/…）。
+	// 后一种位置只在源码里存在，所以用构建期条件包起来，让它在产物里整段消失。
+	// 不能靠「拼接字符串躲开打包器」：压缩器会把拼好的字符串折回一条完整路径，
+	// 打包器（Vite、webpack）看到 new URL 就去找文件，在发布包的上一级找不到，于是告警
+	// "doesn't exist at build time"
+	const fromSource = typeof __OFD_BROWSER__ !== "boolean";
+	// 除了纯浏览器构建，其余情况（Node 入口、CommonJS 产物、直接跑源码）都要用 fs 读文件
+	const readsWithFs = fromSource || !__OFD_BROWSER__;
+	// CommonJS 产物：没有 import.meta.url，用 __dirname 定位
+	if (readsWithFs && typeof __dirname === "string") {
 		const { readFile } = await import("node:fs/promises");
 		const { join } = await import("node:path");
-		for (const relative of [
+		const relatives = [
 			"../assets/wasm/harfbuzz-subset.wasm.gz",
-			"../../assets/wasm/harfbuzz-subset.wasm.gz",
-		]) {
+			...(fromSource ? ["../../assets/wasm/harfbuzz-subset.wasm.gz"] : []),
+		];
+		for (const relative of relatives) {
 			try {
 				const raw = new Uint8Array(await readFile(join(__dirname, relative)));
 				return await ensureRawWasm(raw, true);
@@ -115,25 +122,14 @@ async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
 		}
 		throw new Error("读取 HarfBuzz 裁剪引擎失败：找不到 assets/wasm/harfbuzz-subset.wasm.gz");
 	}
-	// 字面量写成发布包的相对路径（dist/pdf.js → ../assets/wasm/…），
-	// 让浏览器打包器（Vite、webpack）能够静态分析并自动把该资源复制进构建产物
+	// 字面量写成发布包的相对路径，让浏览器打包器（Vite、webpack）能够静态分析并自动把该资源复制进构建产物
 	const distUrl = new URL("../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url);
-	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && distUrl.protocol === "file:") {
+	if (readsWithFs && distUrl.protocol === "file:") {
 		const { readFile } = await import("node:fs/promises");
-		// 发布包里上面那个文件一定读得到（assets/wasm 随包分发）。只有直接跑源码时才需要换个位置找：
-		// 从 src/pdf/fontSubset.ts 看，资源在上两级目录。
-		// 这条路径只在源码里存在，所以用构建期常量包起来，让它在产物里整段消失。
-		// 不能靠「拼接字符串躲开打包器」：压缩器会把拼好的字符串折回一条完整路径，
-		// 打包器（Vite、webpack）看到 new URL 就去找文件，在发布包的上一级找不到，于是告警
-		// "doesn't exist at build time"
-		const sourceUrl =
-			typeof __OFD_BUILT__ !== "boolean"
-				? new URL("../../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url)
-				: undefined;
-		for (const url of [distUrl, sourceUrl]) {
-			if (!url) {
-				continue;
-			}
+		const urls = fromSource
+			? [distUrl, new URL("../../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url)]
+			: [distUrl];
+		for (const url of urls) {
 			try {
 				const raw = new Uint8Array(await readFile(url));
 				return await ensureRawWasm(raw, true);

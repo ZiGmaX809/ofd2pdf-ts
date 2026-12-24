@@ -1508,8 +1508,6 @@ class PdfConverter {
 		}
 
 		// 1. 裁剪到只保留这份文档用到的字（几 MB 的中文字体 → 几十 KB）。
-		//    裁剪可能把字体的 PostScript 名精简掉（macOS 系统字体常只把它写在一种命名记录里），所以先记下来
-		const originalName = postscriptNameOf(bytes);
 		let data = bytes;
 		try {
 			data = await subsetFont(bytes, text);
@@ -1526,8 +1524,9 @@ class PdfConverter {
 		// 2. 嵌入。不打开 pdf-lib 自带的 subset 选项，原因见 fontSubset.ts。
 		//    embedFont 只是「登记」字体，真正嵌入要等到保存文档时才做，那时出错已经来不及换字体了，
 		//    所以这里立刻调用 embed()，让问题在还能回退的时候暴露出来。
-		//    PDF 里的名字用字体自己的 PostScript 名；裁剪之后名字没了的话，用裁剪之前的
-		const pdfName = postscriptNameOf(data) ?? originalName;
+		//    PDF 里的名字用字体自己的 PostScript 名；裁剪可能把它精简掉（macOS 系统字体常只写在一种命名记录里），
+		//    名字没了的话改用裁剪之前的
+		const pdfName = postscriptNameOf(data) ?? postscriptNameOf(bytes);
 		let embedded: PDFFont | undefined;
 		let failure: unknown;
 		try {
@@ -1574,12 +1573,9 @@ class PdfConverter {
 	 * @throws Error pdf-lib 打不开这个字体
 	 */
 	async #tryEmbed(data: Uint8Array, name: string | undefined): Promise<PDFFont> {
-		// 名字一律由这里起好、显式传给 pdf-lib。不传的话它会自己起：取 fontkit 读出的 PostScript 名，
-		// 再拼一个内部伪随机数发生器给的后缀。问题出在前半段——
-		// fontkit 对「登记成符号编码」的名字记录解不出来，交回来的不是字符串而是原始字节
-		// （UTF-16：每个字母前面一个空字节），它照原样拼成了名字。空字节不是 PDF 名字里的合法字符
-		// （只能转义成 #00 写进去）：pdf.js 这类宽松的阅读器照样能显示，
-		// 苹果系统的渲染器（预览、快速预览）不认这种名字，拒绝加载这个字体，它画的字在 PDF 里一个都不显示。
+		// 名字一律由这里起好、显式传给 pdf-lib，不让它自己起：它取的是 fontkit 读出的 PostScript 名，
+		// 而有的字体 fontkit 读不出名字、交回来的是原始字节，拼出来的名字带空字节，
+		// 苹果系统的渲染器会因此拒绝加载这个字体（原因见 core/fontName.ts 的说明）。
 		// 读不出名字的字体统一叫 Font；名字后面接本文件内的序号，保证文档里各字体的名字互不相同
 		const font = await this.#pdf.embedFont(data, {
 			customName: `${name ?? "Font"}-${++this.#fontSerial}`,

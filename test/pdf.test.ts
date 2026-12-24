@@ -36,7 +36,7 @@ import {
 	buildTtc,
 	buildTtf,
 	cidsOf,
-	tableOffsetOf,
+	renameNameRecord,
 } from "./helpers/fontBuilder";
 import {
 	buildOfd,
@@ -599,9 +599,6 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		);
 	}
 
-	/** PDF 名字的常规字符：除空格外全部可打印 ASCII，也不含斜杠、括号这类分隔符 */
-	const PDF_REGULAR_CHARS = /^[\x21-\x7e]+$/;
-
 	it("内嵌字体的名字登记成「符号编码」（fontkit 解不出来）：PDF 里的字体名仍是正常的 ASCII", async () => {
 		// 夹具照着一张通行费电子发票里内嵌的楷体子集造：它的 name 表里 Windows 记录登记成
 		// 「符号编码」（encodingID = 0）。pdf-lib 用的解析器 fontkit 对这种记录解不出来，
@@ -636,12 +633,8 @@ describe("PDF：内嵌字体、兜底字体", () => {
 		});
 		const { pdf } = await convert(filesWithFont(plainText("人"), font));
 		const names = fontNamesOf(pdf.getPage(0));
-		// 名字里一个能用的字符都没有，三处都退回到固定的名字
+		// 名字里一个能用的字符都没有，三处都退回到固定的名字——是精确相等，所以也说明没有带进空字节
 		expect(names).toEqual(["Font-1", "Font-1", "Font-1"]);
-		for (const name of names) {
-			// 只含常规字符：没有空字节、空格和分隔符
-			expect(name).toMatch(PDF_REGULAR_CHARS);
-		}
 	});
 
 	it("字体里读不出 PostScript 名：用一个固定的名字登记，不让 pdf-lib 拿字体的原始字节起名", async () => {
@@ -652,12 +645,7 @@ describe("PDF：内嵌字体、兜底字体", () => {
 			extras: ["post", "name", "OS/2"],
 			fontName: "TestFont",
 		});
-		const nameAt = tableOffsetOf(font, "name");
-		if (nameAt === undefined) {
-			throw new Error("夹具字体里应当有 name 表");
-		}
-		// name 表头 6 个字节，之后每条记录 12 个字节；把第 0 条记录（PostScript 名）的编号改成规范里没有定义的 250
-		new DataView(font.buffer).setUint16(nameAt + 6 + 6, 250, false);
+		renameNameRecord(font, 250);
 
 		const { pdf } = await convert(filesWithFont(plainText("人"), font));
 		const names = fontNamesOf(pdf.getPage(0));
