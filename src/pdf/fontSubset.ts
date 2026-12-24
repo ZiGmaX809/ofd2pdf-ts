@@ -30,6 +30,13 @@
  */
 declare const __OFD_BROWSER__: boolean | undefined;
 
+/**
+ * 构建期常量：当前是不是「打包后的产物」（dist/ 下的文件）。
+ * 直接跑源码时（测试、开发时从 src 导入）它没有定义，所以判断时要配合 typeof，不能直接读。
+ * 用途见 loadWasmBytes：把只在源码目录布局下才用得到的资源路径从产物里去掉。
+ */
+declare const __OFD_BUILT__: boolean | undefined;
+
 /** 判断一段字节是否是 gzip 压缩数据（前两字节魔数 1F 8B） */
 function isGzipBytes(bytes: Uint8Array): boolean {
 	return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
@@ -113,13 +120,20 @@ async function loadWasmBytes(): Promise<Uint8Array<ArrayBuffer>> {
 	const distUrl = new URL("../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url);
 	if ((typeof __OFD_BROWSER__ !== "boolean" || !__OFD_BROWSER__) && distUrl.protocol === "file:") {
 		const { readFile } = await import("node:fs/promises");
-		// 开发 / 测试直接跑 src/pdf/fontSubset.ts 时，资源在上两级目录；
-		// 动态拼接路径字符串，避免打包器把它当成静态资源去解析
-		const devUrl = new URL(
-			["..", "..", "assets", "wasm", "harfbuzz-subset.wasm.gz"].join("/"),
-			import.meta.url,
-		);
-		for (const url of [distUrl, devUrl]) {
+		// 发布包里上面那个文件一定读得到（assets/wasm 随包分发）。只有直接跑源码时才需要换个位置找：
+		// 从 src/pdf/fontSubset.ts 看，资源在上两级目录。
+		// 这条路径只在源码里存在，所以用构建期常量包起来，让它在产物里整段消失。
+		// 不能靠「拼接字符串躲开打包器」：压缩器会把拼好的字符串折回一条完整路径，
+		// 打包器（Vite、webpack）看到 new URL 就去找文件，在发布包的上一级找不到，于是告警
+		// "doesn't exist at build time"
+		const sourceUrl =
+			typeof __OFD_BUILT__ !== "boolean"
+				? new URL("../../assets/wasm/harfbuzz-subset.wasm.gz", import.meta.url)
+				: undefined;
+		for (const url of [distUrl, sourceUrl]) {
+			if (!url) {
+				continue;
+			}
 			try {
 				const raw = new Uint8Array(await readFile(url));
 				return await ensureRawWasm(raw, true);

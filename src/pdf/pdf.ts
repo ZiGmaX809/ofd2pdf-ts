@@ -60,6 +60,7 @@ import pdfLib, {
 import { toBytes } from "../core/bytes";
 import { blendColors, type Rgba, WHITE } from "../core/color";
 import { OfdError, OfdErrorCode } from "../core/errors";
+import { fontPostscriptName } from "../core/fontName";
 import { fontHasOutlines, makeCffCharsetIdentity } from "../core/fontRepair";
 import { IDENTITY, type Matrix, multiply, rotation, scaling, translation } from "../core/matrix";
 import { type PathCommand, toSvgPathData } from "../core/path";
@@ -672,20 +673,33 @@ function toUnicodeCMap(textLayer: ReadonlyMap<number, readonly number[]>): strin
 }
 
 /**
- * 取字体的 PostScript 名，整理成能直接当 PDF 名字用的形式；字体读不出来、或者里面没有名字时返回 undefined。
+ * PDF 名字的最大长度（按字节算）。PostScript 的名字最长 127 个字符，PDF 2.0 也规定名字不超过 127 个字节
+ */
+const PDF_NAME_MAX_LENGTH = 127;
+
+/**
+ * 名字后面还要接「-序号」来保证文档内互不相同（见 #tryEmbed），序号最多按 6 位数字算。
+ * 这里是留给它的位置；名字本身取到的长度 = 最大长度 − 这个数
+ */
+const NAME_SERIAL_LENGTH = 7;
+
+/**
+ * 取字体的 PostScript 名，整理成能直接当 PDF 名字用的形式；字体里没有、或者读不出来时返回 undefined。
  * PDF 用它作为字体资源的名字（BaseFont），阅读器「文档属性 → 字体」里显示的就是它。
+ *
+ * 这里不用 fontkit 读：它对「登记成符号编码」的名字记录解不出来，交回来的不是字符串而是原始字节
+ * （见 core/fontName.ts 的说明）。
  */
 function postscriptNameOf(bytes: Uint8Array): string | undefined {
-	try {
-		// PDF 的名字只能可靠地表示可打印 ASCII：空格、斜杠这类分隔符和中文都要换掉
-		// （PDF 名字里的中文只能按字节转义，阅读器显示出来是乱码）。子集字体名里的加号（ABCDEF+Name）是合法的，保留
-		return fontkit
-			.create(bytes)
-			.postscriptName?.replace(/[^\x21-\x7e]/g, "-")
-			.replace(/[/#%()[\]<>{}]/g, "-");
-	} catch {
-		return undefined;
-	}
+	// PDF 的名字只能可靠地表示可打印 ASCII：空字节、空格、斜杠这类分隔符和中文都要换掉
+	// （PDF 名字里的中文只能按字节转义，阅读器显示出来是乱码）。子集字体名里的加号（ABCDEF+Name）是合法的，保留。
+	// 写坏的字体可能带着一条特别长的名字，从开头截到上限为止
+	const cleaned = fontPostscriptName(bytes)
+		?.replace(/[^\x21-\x7e]/g, "-")
+		.replace(/[/#%()[\]<>{}]/g, "-")
+		.slice(0, PDF_NAME_MAX_LENGTH - NAME_SERIAL_LENGTH);
+	// 整理之后一个字母数字都没剩下（比如名字整体是中文）：这样的名字没有意义，按「没有名字」处理
+	return cleaned && /[A-Za-z0-9]/.test(cleaned) ? cleaned : undefined;
 }
 
 /** 一页的转换任务：这一页用到的图片、每段文字用的字体，以及当前正在写入的目标 */
@@ -1512,7 +1526,7 @@ class PdfConverter {
 		// 2. 嵌入。不打开 pdf-lib 自带的 subset 选项，原因见 fontSubset.ts。
 		//    embedFont 只是「登记」字体，真正嵌入要等到保存文档时才做，那时出错已经来不及换字体了，
 		//    所以这里立刻调用 embed()，让问题在还能回退的时候暴露出来。
-		//    PDF 里用它自己的 PostScript 名；裁剪之后名字没了的话，用裁剪之前的
+		//    PDF 里的名字用字体自己的 PostScript 名；裁剪之后名字没了的话，用裁剪之前的
 		const pdfName = postscriptNameOf(data) ?? originalName;
 		let embedded: PDFFont | undefined;
 		let failure: unknown;
@@ -1555,14 +1569,21 @@ class PdfConverter {
 	 * 登记一个字体并立刻嵌入；嵌入失败时把它从文档里撤掉，再把错误抛出去。
 	 * CFF 轮廓的 OpenType 字体（.otf）嵌入之后还要修正一下登记方式（见 #markOpenTypeFont）
 	 *
-	 * @param name 这个字体在 PDF 里用的名字（PostScript 名）。不传时由 pdf-lib 自己起名：
-	 *             它取字体里的 PostScript 名，取不到就叫 "Font"，后面再拼一串随机字符
+	 * @param name 这个字体在 PDF 里用的名字（整理过的 PostScript 名）；读不出来时传 undefined，统一叫 "Font"。
+	 *             不管有没有名字，都由这里起好名字显式交给 pdf-lib，不让它自己起（原因见函数体）
+	 * @throws Error pdf-lib 打不开这个字体
 	 */
 	async #tryEmbed(data: Uint8Array, name: string | undefined): Promise<PDFFont> {
-		// 自己起名时 pdf-lib 不再追加随机后缀，这里补一个序号，保证文档里各字体的名字互不相同
-		const options =
-			name === undefined ? undefined : { customName: `${name}-${++this.#fontSerial}` };
-		const font = await this.#pdf.embedFont(data, options);
+		// 名字一律由这里起好、显式传给 pdf-lib。不传的话它会自己起：取 fontkit 读出的 PostScript 名，
+		// 再拼一个内部伪随机数发生器给的后缀。问题出在前半段——
+		// fontkit 对「登记成符号编码」的名字记录解不出来，交回来的不是字符串而是原始字节
+		// （UTF-16：每个字母前面一个空字节），它照原样拼成了名字。空字节不是 PDF 名字里的合法字符
+		// （只能转义成 #00 写进去）：pdf.js 这类宽松的阅读器照样能显示，
+		// 苹果系统的渲染器（预览、快速预览）不认这种名字，拒绝加载这个字体，它画的字在 PDF 里一个都不显示。
+		// 读不出名字的字体统一叫 Font；名字后面接本文件内的序号，保证文档里各字体的名字互不相同
+		const font = await this.#pdf.embedFont(data, {
+			customName: `${name ?? "Font"}-${++this.#fontSerial}`,
+		});
 		try {
 			await font.embed();
 		} catch (error) {

@@ -30,6 +30,10 @@ const hasBundledFont =
  *      - src/pdf.ts   → dist/pdf.browser.js  通过 __OFD_BROWSER__ = true 彻底消除 node:* 动态导入，
  *                                            避免 Vite / Rolldown 等打包器报 browser compatibility 警告
  *
+ * 构建期常量 __OFD_BUILT__ 在下面两个构建里都定义为 true，表示「这是打包后的产物」：
+ * 源码里有几条路径只在直接跑源码时才成立，靠它从产物里去掉（见 src/pdf/fontSubset.ts）。
+ * 产物打完之后由 scripts/check-dist.mjs 复核一遍（npm run pack:check）。
+ *
  * 运行时依赖（jszip、pdf-lib 等）一律 external，交给使用方的打包器处理，
  * 这样在浏览器和 Node 下行为一致，也不会重复打包。
  */
@@ -43,6 +47,7 @@ export default defineConfig([
 		define: {
 			__OFD_BUNDLED_FONT__: JSON.stringify(hasBundledFont),
 			__OFD_BROWSER__: "false",
+			__OFD_BUILT__: "true",
 		},
 		minify: true,
 		// 类型声明沿用默认的 tsgo 生成器。TypeScript 7.0 会提示「7.1 起换实现」，
@@ -64,6 +69,7 @@ export default defineConfig([
 		define: {
 			__OFD_BUNDLED_FONT__: JSON.stringify(hasBundledFont),
 			__OFD_BROWSER__: "true",
+			__OFD_BUILT__: "true",
 		},
 		minify: true,
 		// 共用主构建生成的 dist/pdf.d.ts
