@@ -132,6 +132,41 @@ function assembleFont(version: number, tables: ReadonlyMap<string, Uint8Array>):
 	return bytes;
 }
 
+/** 表目录里某张表的记录：这张表在文件里的起始偏移与长度 */
+interface TableEntry {
+	readonly offset: number;
+	readonly length: number;
+}
+
+/** 在表目录里找某张表的记录；表目录里没有这张表时返回 undefined */
+function tableEntryOf(font: Uint8Array, tag: string): TableEntry | undefined {
+	const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
+	const count = view.getUint16(4, false);
+	for (let index = 0; index < count; index += 1) {
+		const at = 12 + index * 16;
+		if (String.fromCharCode(...font.subarray(at, at + 4)) === tag) {
+			return { offset: view.getUint32(at + 8, false), length: view.getUint32(at + 12, false) };
+		}
+	}
+	return undefined;
+}
+
+/**
+ * 某张表在字体文件里的起始偏移（表目录里那条记录写的值）；表目录里没有这张表时返回 undefined。
+ * 用例想直接改动某张表里的几个字节（模拟字体文件写得不对）时，先用它找到表的位置
+ */
+export function tableOffsetOf(font: Uint8Array, tag: string): number | undefined {
+	return tableEntryOf(font, tag)?.offset;
+}
+
+/**
+ * 某张表的长度（表目录里那条记录写的值）；表目录里没有这张表时返回 undefined。
+ * 和 tableOffsetOf 配合，就能算出一张表在文件里的范围
+ */
+export function tableLengthOf(font: Uint8Array, tag: string): number | undefined {
+	return tableEntryOf(font, tag)?.length;
+}
+
 // ---------------------------------------------------------------------------
 // TrueType 字体
 // ---------------------------------------------------------------------------
@@ -320,22 +355,46 @@ function postTable(): Uint8Array {
 		.toUint8Array();
 }
 
-/** name 表：只写 PostScript 名、完整名称、字体家族名（都是 Windows 平台的英文名） */
-function nameTable(fontName: string): Uint8Array {
+/**
+ * name 表里一条记录登记的「平台 + 编码 + 语言」。
+ * 字体软件按这三样来解释记录的内容该怎么解码，所以同一个名字在不同平台下的存法可能不一样
+ */
+export interface NameRecordIds {
+	/** 平台：0 = Unicode，1 = Macintosh，3 = Windows。默认 3 */
+	readonly platformId?: number;
+	/**
+	 * 编码（含义随平台而定）。Windows 平台下 1 是 Unicode、0 是「符号」，默认 1；
+	 * 有的字体（例如电子发票里内嵌的子集字体）会把它登记成 0
+	 */
+	readonly encodingId?: number;
+	/** 语言。默认英语（Windows 下是美国英语 0x0409，Macintosh 下是 0） */
+	readonly languageId?: number;
+}
+
+/**
+ * name 表：只写 PostScript 名、完整名称、字体家族名（都是 Windows 平台的英文名）。
+ * Windows / Unicode 平台的记录用 UTF-16 大端存，Macintosh 平台的记录用单字节（英文名就是 ASCII）
+ */
+function nameTable(fontName: string, ids: NameRecordIds = {}): Uint8Array {
+	const platformId = ids.platformId ?? 3;
+	const encodingId = ids.encodingId ?? (platformId === 3 ? 1 : 0);
+	const languageId = ids.languageId ?? (platformId === 3 ? 0x0409 : 0);
 	const entries: readonly (readonly [number, string])[] = [
 		[6, fontName],
 		[4, fontName],
 		[1, fontName],
 	];
-	const strings = entries.map(([, text]) => utf16be(text));
+	const encode = (text: string): Uint8Array =>
+		platformId === 1 ? new TextEncoder().encode(text) : utf16be(text);
+	const strings = entries.map(([, text]) => encode(text));
 	const headerLength = 6 + entries.length * 12;
 	const writer = new ByteWriter().u16(0).u16(entries.length).u16(headerLength);
 	let offset = 0;
 	for (const [index, [nameId]] of entries.entries()) {
 		writer
-			.u16(3)
-			.u16(1)
-			.u16(0x0409)
+			.u16(platformId)
+			.u16(encodingId)
+			.u16(languageId)
 			.u16(nameId)
 			.u16(strings[index]?.length ?? 0)
 			.u16(offset);
@@ -400,6 +459,8 @@ export interface TtfOptions {
 	readonly extras?: readonly ("post" | "name" | "OS/2")[];
 	/** PostScript 名（带 name 表时用） */
 	readonly fontName?: string;
+	/** name 表里各条记录登记的平台、编码、语言；不给就是最常见的「Windows · Unicode · 美国英语」 */
+	readonly nameIds?: NameRecordIds;
 }
 
 /**
@@ -427,7 +488,7 @@ export function buildTtf(options: TtfOptions = {}): Uint8Array {
 		if (extra === "post") {
 			tables.set("post", postTable());
 		} else if (extra === "name") {
-			tables.set("name", nameTable(fontName));
+			tables.set("name", nameTable(fontName, options.nameIds));
 		} else {
 			tables.set("OS/2", os2Table());
 		}

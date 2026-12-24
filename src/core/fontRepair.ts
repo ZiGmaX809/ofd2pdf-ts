@@ -140,8 +140,9 @@ function isSfntVersion(bytes: Uint8Array): boolean {
  * 读出字体文件的表目录。
  * 文件太短、文件头不是字体的版本标记、表目录越界、某张表超出了文件范围时返回 undefined
  * （说明不是能修的文件：已损坏，或者是不认识的格式，例如字体集合 .ttc、压缩的 woff）。
+ * 读字体的 PostScript 名（见 fontName.ts）也用它来找 name 表
  */
-function readTables(bytes: Uint8Array): SfntTable[] | undefined {
+export function readTables(bytes: Uint8Array): SfntTable[] | undefined {
 	if (bytes.byteLength < 12) {
 		return undefined;
 	}

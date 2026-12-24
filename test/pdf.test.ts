@@ -30,7 +30,14 @@ import { parseOfd } from "../src/parse/parser";
 import { convertOfdToPdf, convertToPdf, type PdfConvertOptions } from "../src/pdf/pdf";
 import { registerBuiltinFont, resetBuiltinFont } from "../src/render/builtinFont";
 import type { RenderWarning } from "../src/render/warnings";
-import { buildCff, buildOtf, buildTtc, buildTtf, cidsOf } from "./helpers/fontBuilder";
+import {
+	buildCff,
+	buildOtf,
+	buildTtc,
+	buildTtf,
+	cidsOf,
+	tableOffsetOf,
+} from "./helpers/fontBuilder";
 import {
 	buildOfd,
 	documentXml,
@@ -566,6 +573,117 @@ describe("PDF：内嵌字体、兜底字体", () => {
 	/** 取某一页 /F1 这个字体的文字层（ToUnicode 表解压之后的文本） */
 	const toUnicodeOf = (page: PDFPage): string =>
 		new TextDecoder().decode(decodedBytesOf(streamOf(page, fontPartsOf(page).type0, "ToUnicode")));
+
+	/**
+	 * /F1 这个字体在 PDF 里登记的名字（共三处：Type0 字体、CIDFont、字体描述），返回阅读器读出来的名字：
+	 * 不带开头的斜杠，#xx 转义已经还原成对应的字符
+	 */
+	function fontNamesOf(page: PDFPage): string[] {
+		const { type0, cidFont, descriptor } = fontPartsOf(page);
+		const names = [
+			type0?.get(PDFName.of("BaseFont")),
+			cidFont?.get(PDFName.of("BaseFont")),
+			descriptor?.get(PDFName.of("FontName")),
+		];
+		expect(names.every((name) => name instanceof PDFName)).toBe(true);
+		// pdf-lib 返回的是名字在文件里的原样写法（带斜杠、带 #xx 转义），这里按 PDF 的规则把转义还原
+		return names.map((name) =>
+			name instanceof PDFName
+				? name
+						.value()
+						.slice(1)
+						.replace(/#([\dA-Fa-f]{2})/g, (_all, hex: string) =>
+							String.fromCharCode(Number.parseInt(hex, 16)),
+						)
+				: "",
+		);
+	}
+
+	/** PDF 名字的常规字符：除空格外全部可打印 ASCII，也不含斜杠、括号这类分隔符 */
+	const PDF_REGULAR_CHARS = /^[\x21-\x7e]+$/;
+
+	it("内嵌字体的名字登记成「符号编码」（fontkit 解不出来）：PDF 里的字体名仍是正常的 ASCII", async () => {
+		// 夹具照着一张通行费电子发票里内嵌的楷体子集造：它的 name 表里 Windows 记录登记成
+		// 「符号编码」（encodingID = 0）。pdf-lib 用的解析器 fontkit 对这种记录解不出来，
+		// 拿到的名字是一串原始字节而不是字符串
+		const font = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "ABCDEF+KaiTi",
+			nameIds: { encodingId: 0 },
+		});
+		const { pdf, warnings } = await convert(filesWithFont(plainText("人"), font));
+		// 内嵌字体能用上，没有发生任何回退
+		expect(warnings).toEqual([]);
+		// 名字取自字体里的 PostScript 名，后面是本文件内的序号
+		expect(fontNamesOf(pdf.getPage(0))).toEqual([
+			"ABCDEF+KaiTi-1",
+			"ABCDEF+KaiTi-1",
+			"ABCDEF+KaiTi-1",
+		]);
+	});
+
+	it("字体的名字全是英文以外的字：PDF 里的字体名也只由常规字符组成，没有空字节", async () => {
+		// 名字里一旦带进空字节，苹果系统的渲染器（预览、快速预览）会拒绝加载这个字体，
+		// 它画的字在 PDF 里全部不显示——而 pdf.js 这类宽松的阅读器又显示正常，很难发现
+		const font = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "宋體",
+			nameIds: { encodingId: 0 },
+		});
+		const { pdf } = await convert(filesWithFont(plainText("人"), font));
+		const names = fontNamesOf(pdf.getPage(0));
+		// 名字里一个能用的字符都没有，三处都退回到固定的名字
+		expect(names).toEqual(["Font-1", "Font-1", "Font-1"]);
+		for (const name of names) {
+			// 只含常规字符：没有空字节、空格和分隔符
+			expect(name).toMatch(PDF_REGULAR_CHARS);
+		}
+	});
+
+	it("字体里读不出 PostScript 名：用一个固定的名字登记，不让 pdf-lib 拿字体的原始字节起名", async () => {
+		// name 表齐全，但里面没有 PostScript 名这条记录
+		const font = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: "TestFont",
+		});
+		const nameAt = tableOffsetOf(font, "name");
+		if (nameAt === undefined) {
+			throw new Error("夹具字体里应当有 name 表");
+		}
+		// name 表头 6 个字节，之后每条记录 12 个字节；把第 0 条记录（PostScript 名）的编号改成规范里没有定义的 250
+		new DataView(font.buffer).setUint16(nameAt + 6 + 6, 250, false);
+
+		const { pdf } = await convert(filesWithFont(plainText("人"), font));
+		const names = fontNamesOf(pdf.getPage(0));
+		expect(names).toEqual(["Font-1", "Font-1", "Font-1"]);
+	});
+
+	it("字体的名字特别长：截到 PDF 允许的长度以内，开头的部分保持不变", async () => {
+		// name 表里「名字有多长」的字段是 16 位，写得不对的字体可以给出一条特别长的名字。
+		// PDF 2.0 规定名字最长 127 个字节，所以要截短之后再写进 PDF
+		const head = `Long${"x".repeat(200)}`;
+		const font = buildTtf({
+			glyphCount: 3,
+			cmap: new Map([[REN, 1]]),
+			extras: ["post", "name", "OS/2"],
+			fontName: `${head}Tail`,
+		});
+		const { pdf } = await convert(filesWithFont(plainText("人"), font));
+		const names = fontNamesOf(pdf.getPage(0));
+		// 三处的名字一致；从名字的开头开始取，后面接「-序号」，连序号一起算不超过 127 个字符
+		expect(names).toHaveLength(3);
+		expect(names.every((name) => /^Longx+-\d+$/.test(name))).toBe(true);
+		expect(new Set(names).size).toBe(1);
+		expect((names[0] ?? "").length).toBeLessThanOrEqual(127);
+		// 确认确实截过：名字原本的开头比上限还长
+		expect((names[0] ?? "").startsWith(head)).toBe(false);
+	});
 
 	it("内嵌字体没有字符对照表（cmap）：按文档的字形变换表补上，直接用它写字，不需要兜底字体", async () => {
 		// 字体有 6 个字形、没有 cmap；文档的字形变换表说：「人」用 4 号字形，「脸」用 5 号
